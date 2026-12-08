@@ -663,17 +663,21 @@ def find_member(query: str, limit: int = 5) -> str:
                       ensure_ascii=False)
 
 
-# --- Custom fields ---------------------------------------------------------
+# --- Custom fields ----------------------------------------------------------
 
 FIELD_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 
 
-def _option_name(field: dict, value) -> str | None:
+def _options(field: dict) -> list[dict]:
+    return (field.get("type_config") or {}).get("options") or []
+
+
+def _selected_option(field: dict, value) -> dict | None:
     """drop_down values come back as the option orderindex (sometimes the option id)."""
-    for opt in field.get("type_config", {}).get("options", []) or []:
+    for opt in _options(field):
         if value == opt.get("id") or (isinstance(value, int) and not isinstance(value, bool)
                                       and value == opt.get("orderindex")):
-            return opt.get("name")
+            return {"id": opt.get("id"), "name": opt.get("name")}
     return None
 
 
@@ -681,23 +685,29 @@ def _has_value(value) -> bool:
     return value not in (None, "", [], {})
 
 
+def _find_field(task: dict, field_id: str) -> dict | None:
+    return next((f for f in task.get("custom_fields") or []
+                 if str(f.get("id", "")).lower() == field_id), None)
+
+
 @mcp.tool()
 def get_custom_fields(task_id: str) -> str:
     """List a task's custom fields without writing: id, name, type and current value.
-    drop_down fields also list their option names and the name of the selected option.
-    Use it to find the field_id for clear_custom_field. Custom id or short id."""
+    drop_down fields also list their options ({id, name}) and the selected option, so a cleared
+    value can be set again. Use it to find the field_id for clear_custom_field.
+    task_id: custom id (ABC-123) or short id."""
     read_err, read_data = _read_task(task_id)
     if read_err:
         return read_err
     fields = []
-    for field in read_data.get("custom_fields", []) or []:
+    for field in read_data.get("custom_fields") or []:
         value = field.get("value")
         item = {"id": field.get("id"), "name": field.get("name"), "type": field.get("type"),
                 "value": value, "has_value": _has_value(value)}
         if field.get("type") == "drop_down":
-            item["options"] = [opt.get("name") for opt in
-                               field.get("type_config", {}).get("options", []) or []]
-            item["selected"] = _option_name(field, value) if _has_value(value) else None
+            item["options"] = [{"id": opt.get("id"), "name": opt.get("name")}
+                               for opt in _options(field)]
+            item["selected"] = _selected_option(field, value) if _has_value(value) else None
         fields.append(item)
     return json.dumps(
         {"task": read_data.get("custom_id") or read_data.get("id"), "custom_fields": fields},
@@ -709,28 +719,47 @@ def get_custom_fields(task_id: str) -> str:
 def clear_custom_field(task_id: str, field_id: str) -> str:
     """Remove a custom field's value from a task (works for dropdowns, which cannot be set
     to an empty value), then read the task back to verify the field is empty.
-    task_id: custom id (ABC-123) or short id. field_id: the field's uuid (see get_custom_fields).
-    This writes to ClickUp."""
-    fid = field_id.strip()
+    The task is read first: a field that is not on the task is refused and nothing is cleared,
+    and the result keeps the previous value (and, for dropdowns, the previous option id and name)
+    so it can be set again. task_id: custom id (ABC-123) or short id. field_id: the field's
+    uuid (see get_custom_fields). This deletes the field's value in ClickUp."""
+    fid = (field_id or "").strip().lower()
     if not FIELD_ID_RE.match(fid):
         return json.dumps({"error": f"field_id must be a custom field uuid, got '{field_id}'"})
     try:
         path, params = _task_path(task_id)
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
+    read_err, before = _read_task(task_id)
+    if read_err:
+        return read_err
+    field = _find_field(before, fid)
+    task = before.get("custom_id") or before.get("id")
+    if field is None:
+        return json.dumps({"error": "field_not_on_task", "task": task, "field_id": fid,
+                           "detail": "the field is not on this task; nothing was cleared"})
+    previous = field.get("value")
+    result = {"ok": True, "task": task, "field_id": fid, "field": field.get("name"),
+              "previous_value": previous}
+    if field.get("type") == "drop_down":
+        result["previous_option"] = _selected_option(field, previous) if _has_value(previous) else None
+    if not _has_value(previous):
+        result.update({"value": previous, "verified": True, "detail": "already empty; nothing sent"})
+        return json.dumps(result, ensure_ascii=False)
+
     status, data = _api("DELETE", f"{path}/field/{fid}", params=params)
     if status != 200 or data.get("err"):
-        return _err(status, data)
-    read_err, read_data = _read_task(task_id)
+        return json.dumps({**json.loads(_err(status, data)), "task": task, "field_id": fid},
+                          ensure_ascii=False)
+    read_err, after = _read_task(task_id)
     if read_err:
-        return json.dumps({"ok": True, "write_status": status, "read_back_error": json.loads(read_err)})
-    field = next((f for f in read_data.get("custom_fields", []) or [] if f.get("id") == fid), None)
-    result = {"ok": True, "task": read_data.get("custom_id") or read_data.get("id"), "field_id": fid}
+        result.update({"write_status": status, "read_back_error": json.loads(read_err)})
+        return json.dumps(result, ensure_ascii=False)
+    field = _find_field(after, fid)
     if field is None:
         result.update({"verified": False, "detail": "field not found on the task after the write"})
     else:
-        result.update({"field": field.get("name"), "value": field.get("value"),
-                       "verified": not _has_value(field.get("value"))})
+        result.update({"value": field.get("value"), "verified": not _has_value(field.get("value"))})
     return json.dumps(result, ensure_ascii=False)
 
 
