@@ -24,6 +24,7 @@ Run: uv run --script server.py   (stdio transport)
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import urllib.parse
@@ -121,6 +122,16 @@ def _points_of(data: dict) -> float | None:
     return None
 
 
+def _points_error(points) -> str | None:
+    """Sprint Points must be a finite number from 0.5 to 40 in whole or half steps."""
+    if (isinstance(points, bool) or not isinstance(points, (int, float))
+            or not math.isfinite(points) or points <= 0 or points > 40):
+        return "points must be a number from 0.5 to 40"
+    if points * 2 != int(points * 2):
+        return "points must be a whole or half number (0.5 steps)"
+    return None
+
+
 def _err(status: int, data: dict) -> str:
     detail = data.get("detail") or data.get("err")
     return json.dumps({"error": data.get("error", "unknown"), "status": status,
@@ -144,10 +155,9 @@ def set_sprint_points(task_id: str, points: float) -> str:
     """Set Sprint Points (ClickUp's native points estimate) on a task, then read it back to verify.
     task_id: custom id (ABC-123) or short id. points: 0.5 to 40, in whole or half steps.
     This writes to ClickUp."""
-    if not isinstance(points, (int, float)) or points <= 0 or points > 40:
-        return json.dumps({"error": "points must be a number from 0.5 to 40"})
-    if points * 2 != int(points * 2):
-        return json.dumps({"error": "points must be a whole or half number (0.5 steps)"})
+    points_error = _points_error(points)
+    if points_error:
+        return json.dumps({"error": points_error})
     try:
         path, params = _task_path(task_id)
     except ValueError as exc:
