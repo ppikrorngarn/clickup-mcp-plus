@@ -74,3 +74,56 @@ def test_get_custom_fields_bad_task_id(fake_api):
     calls, _ = fake_api
     out = json.loads(server.get_custom_fields("not a task"))
     assert "Unrecognised task id" in out["error"] and calls == []
+
+
+def test_clear_custom_field_deletes_and_verifies(fake_api):
+    calls, responses = fake_api
+    responses += [(200, {}), (200, _task(value=None))]
+    out = json.loads(server.clear_custom_field("ABC-123", FIELD))
+    assert calls[0] == ("DELETE", f"/task/ABC-123/field/{FIELD}",
+                        {"custom_task_ids": "true", "team_id": "123"}, None)
+    assert calls[1][0] == "GET"
+    assert out == {"ok": True, "task": "ABC-123", "field_id": FIELD,
+                   "field": "Sprint", "value": None, "verified": True}
+
+
+def test_clear_custom_field_reports_value_still_set(fake_api):
+    _, responses = fake_api
+    responses += [(200, {}), (200, _task(value=2))]
+    out = json.loads(server.clear_custom_field("86abc1xyz", FIELD))
+    assert out["verified"] is False and out["value"] == 2
+
+
+def test_clear_custom_field_field_missing_after_write(fake_api):
+    _, responses = fake_api
+    responses += [(200, {}), (200, _task(field_id=OTHER.replace("6", "a")))]
+    out = json.loads(server.clear_custom_field("86abc1xyz", FIELD))
+    assert out["verified"] is False and "not found" in out["detail"]
+
+
+def test_clear_custom_field_api_error_skips_read_back(fake_api):
+    calls, responses = fake_api
+    responses.append((400, {"err": "Custom field not found", "ECODE": "FIELD_001"}))
+    out = json.loads(server.clear_custom_field("ABC-123", FIELD))
+    assert out["status"] == 400 and out["detail"] == "Custom field not found"
+    assert len(calls) == 1
+
+
+def test_clear_custom_field_read_back_error(fake_api):
+    _, responses = fake_api
+    responses += [(200, {}), (500, {"err": "boom"})]
+    out = json.loads(server.clear_custom_field("ABC-123", FIELD))
+    assert out["ok"] is True and out["read_back_error"]["status"] == 500
+
+
+@pytest.mark.parametrize("bad", ["", "Sprint", "1234", f"{FIELD}/x"])
+def test_clear_custom_field_rejects_bad_field_id(fake_api, bad):
+    calls, _ = fake_api
+    out = json.loads(server.clear_custom_field("ABC-123", bad))
+    assert "field_id" in out["error"] and calls == []
+
+
+def test_clear_custom_field_bad_task_id(fake_api):
+    calls, _ = fake_api
+    out = json.loads(server.clear_custom_field("nope nope", FIELD))
+    assert "Unrecognised task id" in out["error"] and calls == []
