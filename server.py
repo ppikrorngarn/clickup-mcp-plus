@@ -209,7 +209,7 @@ def _checklists_of(task: dict) -> list[dict]:
     """Compact view of task.checklists[] with items[] and their resolved state."""
     out = []
     for cl in task.get("checklists") or []:
-        items = sorted(cl.get("items") or [], key=lambda i: i.get("orderindex") or 0)
+        items = sorted(cl.get("items") or [], key=lambda i: float(i.get("orderindex") or 0))
         out.append({
             "id": cl.get("id"),
             "name": cl.get("name"),
@@ -267,7 +267,7 @@ def create_checklist(task_id: str, name: str, items: list[str] | None = None) ->
         status, data = _api("POST", f"/checklist/{checklist_id}/checklist_item", body={"name": item})
         if status != 200 or data.get("err"):
             return json.dumps({"ok": False, "checklist_id": checklist_id, "item_ids": item_ids,
-                               "failed_item": item, "error": json.loads(_err(status, data))},
+                               "failed_item": item, **json.loads(_err(status, data))},
                               ensure_ascii=False)
         added = [i for i in (data.get("checklist") or {}).get("items") or []
                  if i.get("id") not in before and i.get("name") == item]
@@ -276,7 +276,8 @@ def create_checklist(task_id: str, name: str, items: list[str] | None = None) ->
     read_err, read_data = _read_task(task_id)
     if read_err:
         return json.dumps({"ok": True, "checklist_id": checklist_id, "item_ids": item_ids,
-                           "read_back_error": json.loads(read_err)}, ensure_ascii=False)
+                           "write_status": status, "read_back_error": json.loads(read_err)},
+                          ensure_ascii=False)
     found = _find_checklist(_checklists_of(read_data), checklist_id)
     found_items = {i["id"]: i["name"] for i in (found or {}).get("items", [])}
     verified = (found is not None and found["name"] == name
@@ -290,12 +291,29 @@ def create_checklist(task_id: str, name: str, items: list[str] | None = None) ->
     )
 
 
+def _not_on_task(task_id: str, checklist_id: str, item_id: str | None = None,
+                 action: str = "deleted") -> str:
+    """Before an update or delete: confirm the checklist (and item) are on task_id. Returns an
+    error JSON string, or "" when they are. Stops a wrong task_id from changing data and then
+    reading back as if nothing happened (or, for deletes, as "deleted")."""
+    read_err, read_data = _read_task(task_id)
+    if read_err:
+        return read_err
+    checklist = _find_checklist(_checklists_of(read_data), checklist_id)
+    if checklist is None:
+        return json.dumps({"error": f"checklist {checklist_id} is not on task {task_id}; nothing {action}"})
+    if item_id and item_id not in [i["id"] for i in checklist.get("items", [])]:
+        return json.dumps({"error": f"item {item_id} is not in checklist {checklist_id}; nothing {action}"})
+    return ""
+
+
 @mcp.tool()
 def update_checklist_item(checklist_id: str, item_id: str, resolved: bool | None = None,
                           name: str | None = None, task_id: str | None = None) -> str:
     """Resolve, unresolve or rename a checklist item, then verify the change.
-    Pass task_id (custom or short id) to verify by reading the task back; otherwise the
-    checklist ClickUp returns from the update is used. This writes to ClickUp."""
+    Pass task_id (custom or short id) to check the item is on that task first and to verify by
+    reading the task back; otherwise the checklist ClickUp returns from the update is used.
+    This writes to ClickUp."""
     try:
         cid = _checklist_ref(checklist_id, "checklist_id")
         iid = _checklist_ref(item_id, "item_id")
@@ -310,6 +328,10 @@ def update_checklist_item(checklist_id: str, item_id: str, resolved: bool | None
         body["name"] = name.strip()
     if not body:
         return json.dumps({"error": "nothing to update: pass resolved and/or name"})
+    if task_id:
+        mismatch = _not_on_task(task_id, cid, iid, action="updated")
+        if mismatch:
+            return mismatch
     status, data = _api("PUT", f"/checklist/{cid}/checklist_item/{iid}", body=body)
     if status != 200 or data.get("err"):
         return _err(status, data)
@@ -330,20 +352,6 @@ def update_checklist_item(checklist_id: str, item_id: str, resolved: bool | None
          "verified_from": source, "verified": verified},
         ensure_ascii=False,
     )
-
-
-def _not_on_task(task_id: str, checklist_id: str, item_id: str | None = None) -> str:
-    """Before a delete: confirm the checklist (and item) are on task_id. Returns an error JSON
-    string, or "" when they are. Stops a wrong task_id from reading back as "deleted"."""
-    read_err, read_data = _read_task(task_id)
-    if read_err:
-        return read_err
-    checklist = _find_checklist(_checklists_of(read_data), checklist_id)
-    if checklist is None:
-        return json.dumps({"error": f"checklist {checklist_id} is not on task {task_id}; nothing deleted"})
-    if item_id and item_id not in [i["id"] for i in checklist.get("items", [])]:
-        return json.dumps({"error": f"item {item_id} is not in checklist {checklist_id}; nothing deleted"})
-    return ""
 
 
 @mcp.tool()
@@ -367,7 +375,8 @@ def delete_checklist_item(checklist_id: str, item_id: str, task_id: str | None =
         return json.dumps({"ok": True, "checklist_id": cid, "item_id": iid, "verified": None})
     read_err, read_data = _read_task(task_id)
     if read_err:
-        return json.dumps({"ok": True, "read_back_error": json.loads(read_err)})
+        return json.dumps({"ok": True, "write_status": status,
+                           "read_back_error": json.loads(read_err)})
     checklist = _find_checklist(_checklists_of(read_data), cid)
     remaining = [i["id"] for i in (checklist or {}).get("items", [])]
     return json.dumps({"ok": True, "checklist_id": cid, "item_id": iid,
@@ -394,7 +403,8 @@ def delete_checklist(checklist_id: str, task_id: str | None = None) -> str:
         return json.dumps({"ok": True, "checklist_id": cid, "verified": None})
     read_err, read_data = _read_task(task_id)
     if read_err:
-        return json.dumps({"ok": True, "read_back_error": json.loads(read_err)})
+        return json.dumps({"ok": True, "write_status": status,
+                           "read_back_error": json.loads(read_err)})
     gone = _find_checklist(_checklists_of(read_data), cid) is None
     return json.dumps({"ok": True, "checklist_id": cid, "verified": gone})
 

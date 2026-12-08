@@ -32,10 +32,9 @@ The official server has no checklist tools. These use `POST /task/{id}/checklist
 checklists from the task itself (`task.checklists[].items[]`).
 
 Checklist and item endpoints do not take a task id, so pass the optional `task_id` to the update and
-delete tools to verify by reading the task back. Without it, `update_checklist_item` checks the
-checklist ClickUp returns from the update, and the delete tools return `verified: null`. With
-`task_id`, the delete tools first check the checklist (and item) are on that task, and delete
-nothing if they are not.
+delete tools. With it, they first check the checklist (and item) are on that task and change
+nothing if they are not, then verify by reading the task back. Without it, `update_checklist_item`
+checks the checklist ClickUp returns from the update, and the delete tools return `verified: null`.
 
 ## Requirements
 
@@ -92,8 +91,9 @@ claude mcp add clickup-mcp-plus \
 - `set_sprint_points`, `create_checklist` and `update_checklist_item` write to ClickUp, and
   `delete_checklist_item` and `delete_checklist` delete data. Configure your client to ask before
   running them. In OpenCode, for example: `{ "action": "clickup-mcp-plus_set_sprint_points", "effect": "ask" }`.
-- Every write is followed by a read-back, so a silent failure shows up as `verified: false`
-  (for the checklist deletes, when `task_id` is passed).
+- Writes are verified, so a silent failure shows up as `verified: false`: by reading the task
+  back, or for checklist updates and deletes without `task_id`, from the update response (updates)
+  or not at all (deletes return `verified: null`).
 
 ## Development
 
