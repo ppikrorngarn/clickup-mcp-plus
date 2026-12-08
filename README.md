@@ -170,7 +170,7 @@ claude mcp add clickup-mcp-plus \
 The tests run offline: the ClickUp API is replaced by a fake, so no token or network is needed.
 
 ```bash
-uv run --no-project --with pytest --with "mcp>=1.9,<2" --with requests pytest -q tests/
+uv run --no-project --with pytest --with "mcp>=1.22,<2" --with requests pytest -q tests/
 ```
 
 `tests/conftest.py` provides a `fake_api` fixture. Register a response per request and the test
