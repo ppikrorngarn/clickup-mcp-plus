@@ -6,6 +6,8 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Tools register at import time, so a CLICKUP_TOOLSETS from the developer's shell must go first.
+os.environ.pop("CLICKUP_TOOLSETS", None)
 
 import server  # noqa: E402
 

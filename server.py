@@ -16,6 +16,8 @@ Configuration (environment variables):
   CLICKUP_TEAM_ID    Optional workspace id, used for custom task ids (ABC-123) and
                      member lookup.
                      If unset, the server uses the token's workspace when it has exactly one.
+  CLICKUP_TOOLSETS   Optional comma-separated tool groups to register (e.g. "points,members"),
+                     or "all". If unset, all tools register.
 
 The token is never printed, logged, or returned in tool output.
 
@@ -28,10 +30,11 @@ import json
 import math
 import os
 import re
+import sys
 import time
 import unicodedata
 import urllib.parse
-from typing import Any
+from typing import Any, Callable
 
 import requests
 
@@ -45,6 +48,40 @@ SHORT_ID_RE = re.compile(r"^[a-z0-9]{7,12}$", re.IGNORECASE)
 
 _team_id_cache: str | None = None
 _last_headers: dict[str, str] = {}
+
+# Toolsets: each tool belongs to one group; CLICKUP_TOOLSETS picks the groups to register.
+DEFAULT_TOOLSETS = ("all",)  # used when CLICKUP_TOOLSETS is unset or empty
+_TOOLSETS: dict[str, list[Callable]] = {}
+
+
+def toolset(group: str) -> Callable[[Callable], Callable]:
+    """Mark a function as a tool in `group`. Registration happens in _register_toolsets()."""
+    def wrap(fn: Callable) -> Callable:
+        _TOOLSETS.setdefault(group, []).append(fn)
+        return fn
+    return wrap
+
+
+def _enabled_groups(raw: str | None) -> list[str]:
+    """Parse CLICKUP_TOOLSETS. Unknown names are ignored with a warning on stderr."""
+    names = [n.strip().lower() for n in (raw or "").split(",") if n.strip()] or list(DEFAULT_TOOLSETS)
+    unknown = [n for n in names if n != "all" and n not in _TOOLSETS]
+    if unknown:
+        print(f"clickup-mcp-plus: ignoring unknown toolset(s): {', '.join(unknown)} "
+              f"(known: {', '.join(sorted(_TOOLSETS))}, all)", file=sys.stderr)
+    if "all" in names:
+        return list(_TOOLSETS)
+    return [n for n in dict.fromkeys(names) if n in _TOOLSETS]
+
+
+def _register_toolsets(server: FastMCP, raw: str | None) -> list[str]:
+    """Add the tools of the enabled groups to `server`; returns the registered tool names."""
+    registered = []
+    for group in _enabled_groups(raw):
+        for fn in _TOOLSETS[group]:
+            server.add_tool(fn)
+            registered.append(fn.__name__)
+    return registered
 
 
 def _token() -> str | None:
@@ -170,7 +207,7 @@ def _read_task(task_id: str) -> tuple[str, dict]:
     return "", data
 
 
-@mcp.tool()
+@toolset("points")
 def set_sprint_points(task_id: str, points: float) -> str:
     """Set Sprint Points (ClickUp's native points estimate) on a task, then read it back to verify.
     task_id: custom id (ABC-123) or short id. points: 0.5 to 40, in whole or half steps.
@@ -198,7 +235,7 @@ def set_sprint_points(task_id: str, points: float) -> str:
     )
 
 
-@mcp.tool()
+@toolset("points")
 def get_sprint_points(task_id: str) -> str:
     """Read Sprint Points and status for a task without writing. Custom id or short id."""
     read_err, read_data = _read_task(task_id)
@@ -239,7 +276,7 @@ def _api_retry(method: str, path: str, params: dict[str, str] | None = None,
     return status, data
 
 
-@mcp.tool()
+@toolset("points")
 def set_sprint_points_bulk(items: list[dict[str, Any]]) -> str:
     """Set Sprint Points on several tasks in one call, for estimation passes.
     items: up to 20 of {"task_id": "ABC-123", "points": 3}. Same rules as set_sprint_points.
@@ -360,7 +397,7 @@ def _find_checklist(checklists: list[dict], checklist_id: str) -> dict | None:
     return next((c for c in checklists if c["id"] == checklist_id), None)
 
 
-@mcp.tool()
+@toolset("checklists")
 def get_checklists(task_id: str) -> str:
     """List a task's checklists with their items and resolved state. Read-only.
     task_id: custom id (ABC-123) or short id."""
@@ -374,7 +411,7 @@ def get_checklists(task_id: str) -> str:
     )
 
 
-@mcp.tool()
+@toolset("checklists")
 def create_checklist(task_id: str, name: str, items: list[str] | None = None) -> str:
     """Create a checklist on a task and add items to it, then read the task back to verify.
     task_id: custom id (ABC-123) or short id. items: item names, added in order.
@@ -440,7 +477,7 @@ def _not_on_task(task_id: str, checklist_id: str, item_id: str | None = None,
     return ""
 
 
-@mcp.tool()
+@toolset("checklists")
 def update_checklist_item(checklist_id: str, item_id: str, resolved: bool | None = None,
                           name: str | None = None, task_id: str | None = None) -> str:
     """Resolve, unresolve or rename a checklist item, then verify the change.
@@ -487,7 +524,7 @@ def update_checklist_item(checklist_id: str, item_id: str, resolved: bool | None
     )
 
 
-@mcp.tool()
+@toolset("checklists")
 def delete_checklist_item(checklist_id: str, item_id: str, task_id: str | None = None) -> str:
     """Delete one checklist item. Pass task_id (custom or short id) to check the item is on that
     task first and to verify it is gone afterwards; without it, verified is null.
@@ -516,7 +553,7 @@ def delete_checklist_item(checklist_id: str, item_id: str, task_id: str | None =
                        "verified": iid not in remaining})
 
 
-@mcp.tool()
+@toolset("checklists")
 def delete_checklist(checklist_id: str, task_id: str | None = None) -> str:
     """Delete a whole checklist and its items. Pass task_id (custom or short id) to check the
     checklist is on that task first and to verify it is gone afterwards; without it, verified is
@@ -632,7 +669,7 @@ def _match_member(query: str, member: dict) -> tuple[str, str] | None:
     return None
 
 
-@mcp.tool()
+@toolset("members")
 def find_member(query: str, limit: int = 5) -> str:
     """Find workspace members by name, nickname, email or initials. Read-only.
     Matches the username, each name token, the email local part and initials, case- and
@@ -690,7 +727,7 @@ def _find_field(task: dict, field_id: str) -> dict | None:
                  if str(f.get("id", "")).lower() == field_id), None)
 
 
-@mcp.tool()
+@toolset("fields")
 def get_custom_fields(task_id: str) -> str:
     """List a task's custom fields without writing: id, name, type and current value.
     drop_down fields also list their options ({id, name}) and the selected option, so a cleared
@@ -715,7 +752,7 @@ def get_custom_fields(task_id: str) -> str:
     )
 
 
-@mcp.tool()
+@toolset("fields")
 def clear_custom_field(task_id: str, field_id: str) -> str:
     """Remove a custom field's value from a task (works for dropdowns, which cannot be set
     to an empty value), then read the task back to verify the field is empty.
@@ -761,6 +798,10 @@ def clear_custom_field(task_id: str, field_id: str) -> str:
     else:
         result.update({"value": field.get("value"), "verified": not _has_value(field.get("value"))})
     return json.dumps(result, ensure_ascii=False)
+
+
+# Keep this the last statement before __main__: tools defined below it would not be registered.
+_register_toolsets(mcp, os.getenv("CLICKUP_TOOLSETS"))
 
 
 if __name__ == "__main__":
