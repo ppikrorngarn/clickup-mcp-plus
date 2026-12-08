@@ -20,8 +20,8 @@ use the official one for everyday work, and this one for the gaps.
 | `delete_checklist_item(checklist_id, item_id, task_id=None)` | Deletes one item. |
 | `delete_checklist(checklist_id, task_id=None)` | Deletes a checklist and all its items. |
 | `find_member(query, limit=5)` | Finds workspace members by name, nickname, email or initials. Read-only. |
-| `get_custom_fields(task_id)` | Lists a task's custom fields: id, name, type and current value, plus option names for dropdowns. Read-only. |
-| `clear_custom_field(task_id, field_id)` | Removes a custom field's value, then reads the task back and returns `verified: true/false`. |
+| `get_custom_fields(task_id)` | Lists a task's custom fields: id, name, type and current value, plus options (`{id, name}`) and the selected option for dropdowns. Read-only. |
+| `clear_custom_field(task_id, field_id)` | Removes a custom field's value after checking the field is on the task, returns the previous value, then reads the task back and returns `verified`. |
 
 Sprint Points is ClickUp's native points estimate (`PUT /api/v2/task/{id}` with `{"points": n}`).
 It is not a custom field, so the official server's custom-field tools cannot set it.
@@ -79,7 +79,13 @@ for 5 minutes.
 Dropdown custom fields cannot be cleared by setting an empty value: the API rejects it with
 "Value must be an option index or uuid". `clear_custom_field` uses
 `DELETE /api/v2/task/{id}/field/{field_id}` (Remove Custom Field Value) instead. Find the
-`field_id` with `get_custom_fields`.
+`field_id` with `get_custom_fields`, which also lists each dropdown's options as `{id, name}`.
+
+`clear_custom_field` reads the task first. A field that is not on the task is refused and nothing
+is cleared; an already empty field is left alone. The result keeps `previous_value` and, for
+dropdowns, `previous_option` (`{id, name}`), so a wrong clear can be undone by setting the option
+again (`POST /api/v2/task/{id}/field/{field_id}` with `{"value": "<option id>"}`). Then the task is
+read back and `verified` says whether the field is empty.
 
 ## Requirements
 
@@ -133,8 +139,8 @@ claude mcp add clickup-mcp-plus \
 
 - The token is read from the environment or the dotenv file only. It is never printed, logged,
   or returned in tool output.
-- `set_sprint_points`, `set_sprint_points_bulk`, `create_checklist`, `update_checklist_item` and
-  `clear_custom_field` write to ClickUp, and `delete_checklist_item` and `delete_checklist` delete
+- `set_sprint_points`, `set_sprint_points_bulk`, `create_checklist` and `update_checklist_item`
+  write to ClickUp, and `delete_checklist_item`, `delete_checklist` and `clear_custom_field` delete
   data. Configure your client to ask before running them. In OpenCode, for example:
   `{ "action": "clickup-mcp-plus_set_sprint_points", "effect": "ask" }`, and the same for each of
   the other write tools.
