@@ -100,6 +100,23 @@ read back and `verified` says whether the field is empty.
 | `CLICKUP_API_TOKEN` | yes, unless `CLICKUP_ENV_FILE` is set | Your personal API token (`pk_...`). |
 | `CLICKUP_ENV_FILE` | no | Path to a dotenv file that defines `CLICKUP_API_TOKEN`, so the token stays out of client config. |
 | `CLICKUP_TEAM_ID` | no | Workspace id, used for custom task ids and `find_member`. If unset, the server uses the token's workspace when it has exactly one. |
+| `CLICKUP_TOOLSETS` | no | Comma-separated toolsets to register (for example `points,members`), or `all`. Default: `all`. See [Toolsets](#toolsets). |
+
+### Toolsets
+
+Every tool belongs to exactly one toolset, and the server registers only the toolsets you enable.
+A client that does not need a group then does not pay for its tool descriptions in its context.
+
+| Toolset | Tools |
+|---|---|
+| `points` | `get_sprint_points`, `set_sprint_points`, `set_sprint_points_bulk` |
+| `checklists` | `get_checklists`, `create_checklist`, `update_checklist_item`, `delete_checklist_item`, `delete_checklist` |
+| `members` | `find_member` |
+| `fields` | `get_custom_fields`, `clear_custom_field` |
+
+Set `CLICKUP_TOOLSETS=points` to load just that group, `points,members` for two, or `all` (the
+default when unset) for everything. Names are case-insensitive. Unknown names are ignored with a
+warning on stderr.
 
 ### Claude Code
 
@@ -165,8 +182,10 @@ fake_api.on("GET", "/task/86abc1xyz", (200, {"id": "86abc1xyz", "points": 3}))
 
 ## Adding a tool
 
-Each tool is a small `@mcp.tool()` function in `server.py` that calls `_api()`. Tools that write
-should read the result back and report whether it landed. Add offline tests for it in `tests/`.
+Each tool is a small function in `server.py`, marked with `@toolset("<group>")`, that calls
+`_api()`. Define it above the `_register_toolsets(...)` call at the end of the file, and add it to
+the Toolsets table above. Tools that write should read the result back and report whether it
+landed. Add offline tests for it in `tests/`; `tests/test_toolsets.py` lists every group's tools.
 
 ## License
 
