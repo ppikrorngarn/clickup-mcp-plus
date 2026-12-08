@@ -87,7 +87,7 @@ def test_any_invalid_item_writes_nothing(fake, bad):
 def test_duplicate_task_ids_rejected(fake):
     out = run([{"task_id": "ABC-1", "points": 3}, {"task_id": "abc-1", "points": 5}])
     assert out["error"] == "validation_failed"
-    assert out["errors"][0]["error"] == "duplicate task_id"
+    assert out["errors"] == [{"index": 1, "task_id": "abc-1", "error": "duplicate task_id"}]
     assert fake.calls == []
 
 
@@ -114,7 +114,8 @@ def test_max_items_allowed_and_paced(fake, monkeypatch):
     assert len(fake.calls) == 40
     # one pause before every item after the first
     assert len(fake.sleeps) == 19
-    assert all(0 < s <= server.BULK_ITEM_INTERVAL for s in fake.sleeps)
+    # the clock advances 0.1 s between items, so pacing sleeps only the remainder
+    assert fake.sleeps == pytest.approx([server.BULK_ITEM_INTERVAL - 0.1] * 19)
 
 
 def test_per_item_failure_does_not_stop_others(fake):
@@ -122,7 +123,8 @@ def test_per_item_failure_does_not_stop_others(fake):
     out = run([{"task_id": "ABC-1", "points": 3}, {"task_id": "ABC-2", "points": 5}])
     assert out["summary"] == {"ok": False, "verified_count": 1, "failed_count": 1}
     first, second = out["results"]
-    assert first["verified"] is False and first["error"]["status"] == 404
+    assert first["verified"] is False
+    assert first["error"]["status"] == 404 and first["error"]["stage"] == "write"
     assert second["verified"] is True and second["points"] == 5
 
 
@@ -145,22 +147,20 @@ def test_unverified_read_back(fake, monkeypatch):
 def test_429_waits_for_reset_and_retries_once(fake, monkeypatch):
     fake.rate_limit_puts = 1
     monkeypatch.setattr(server.time, "time", lambda: 1000.0)
-    server._last_headers.clear()
     server._last_headers.update({"X-RateLimit-Reset": "1007"})
     out = run([{"task_id": "ABC-1", "points": 3}])
     assert out["summary"]["ok"] is True
     assert [c[0] for c in fake.calls] == ["PUT", "PUT", "GET"]
     assert fake.sleeps == [7.0]
-    server._last_headers.clear()
 
 
 def test_429_twice_stops_remaining_items(fake):
     fake.rate_limit_puts = 2
-    server._last_headers.clear()
     out = run([{"task_id": "ABC-1", "points": 3}, {"task_id": "ABC-2", "points": 5}])
     assert out["summary"] == {"ok": False, "verified_count": 0, "failed_count": 2}
     assert out["results"][0]["error"]["status"] == 429
-    assert out["results"][1]["error"].startswith("not attempted")
+    assert out["results"][1]["error"] == {"error": "not_attempted", "stage": "skipped",
+                                          "detail": "rate limit still reached"}
     assert [c[0] for c in fake.calls] == ["PUT", "PUT"]
     # no reset header: falls back to the capped wait
     assert fake.sleeps[0] == server.RATE_LIMIT_MAX_WAIT
@@ -180,7 +180,6 @@ def test_api_records_rate_limit_headers(monkeypatch):
     status, _ = server._api("PUT", "/task/86abc1xyz", body={"points": 1})
     assert status == 429
     assert server._rate_limit_wait() == 10.0
-    server._last_headers.clear()
 
 
 def test_single_set_sprint_points_unchanged(fake):
@@ -208,5 +207,91 @@ def test_read_back_error_is_reported_per_item(fake_api):
     fake_api.on("GET", "/task/86abc1xyz", (500, {"err": "Internal error"}))
     out = run([{"task_id": "86abc1xyz", "points": 2}])
     result = out["results"][0]
-    assert result["verified"] is False and result["error"]["read_back"]["status"] == 500
+    assert result["verified"] is False
+    assert result["error"]["status"] == 500 and result["error"]["stage"] == "read_back"
     assert out["summary"] == {"ok": False, "verified_count": 0, "failed_count": 1}
+
+
+def test_item_with_two_problems_gets_one_entry(fake):
+    out = run([{"task_id": "bad id", "points": 99}, {"task_id": "ABC-1", "points": 3}])
+    assert len(out["errors"]) == 1
+    assert out["errors"][0]["index"] == 0
+    assert "task_id must be" in out["errors"][0]["error"] and "0.5 to 40" in out["errors"][0]["error"]
+
+
+@pytest.mark.parametrize("reset, expected", [
+    ("1007", 7.0),       # future reset: wait until then
+    ("990", 1.0),        # past reset: short minimum wait
+    ("5000", 30.0),      # far future: capped
+    ("abc", 30.0),       # garbage: capped wait
+    (None, 30.0),        # missing: capped wait
+])
+def test_rate_limit_wait_clamps(monkeypatch, reset, expected):
+    monkeypatch.setattr(server.time, "time", lambda: 1000.0)
+    if reset is not None:
+        server._last_headers["X-RateLimit-Reset"] = reset
+    assert server._rate_limit_wait() == expected
+
+
+def test_429_on_read_back_stops_remaining_items(fake, monkeypatch):
+    real = fake.__call__
+
+    def limited_get(method, path, params=None, body=None):
+        if method == "GET":
+            fake.calls.append((method, path, params, body))
+            return 429, {"err": "Rate limit reached"}
+        return real(method, path, params, body)
+
+    monkeypatch.setattr(server, "_api", limited_get)
+    out = run([{"task_id": "ABC-1", "points": 3}, {"task_id": "ABC-2", "points": 5}])
+    first, second = out["results"]
+    assert first["error"]["status"] == 429 and first["error"]["stage"] == "read_back"
+    assert fake.points["ABC-1"] == 3  # the write landed even though the read-back failed
+    assert second["error"]["error"] == "not_attempted"
+    assert [c[0] for c in fake.calls] == ["PUT", "GET", "GET"]
+
+
+def test_network_error_is_reported_per_item(fake, monkeypatch):
+    real = fake.__call__
+
+    def flaky(method, path, params=None, body=None):
+        if path.endswith("ABC-1") and method == "PUT":
+            raise server.requests.ConnectionError("connection reset")
+        return real(method, path, params, body)
+
+    monkeypatch.setattr(server, "_api", flaky)
+    out = run([{"task_id": "ABC-1", "points": 3}, {"task_id": "ABC-2", "points": 5}])
+    first, second = out["results"]
+    assert first["error"] == {"error": "network", "detail": "connection reset", "stage": "write"}
+    assert second["verified"] is True
+    assert out["summary"] == {"ok": False, "verified_count": 1, "failed_count": 1}
+
+
+def test_workspace_lookup_failure_stops_remaining_items(fake_api, monkeypatch):
+    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    fake_api.on("GET", "/team", (401, {"err": "Token invalid"}))
+    out = run([{"task_id": "ABC-1", "points": 3}, {"task_id": "ABC-2", "points": 5}])
+    first, second = out["results"]
+    assert first["error"]["error"] == "workspace_lookup" and first["error"]["stage"] == "lookup"
+    assert "Token invalid" in first["error"]["detail"]
+    assert second["error"]["error"] == "not_attempted"
+    assert fake_api.calls == [("GET", "/team", None, None)]
+
+
+def test_network_error_in_workspace_lookup_is_reported(fake, monkeypatch):
+    monkeypatch.setattr(server, "_team_id_cache", None)
+    real = fake.__call__
+
+    def offline_team(method, path, params=None, body=None):
+        if path == "/team":
+            raise server.requests.ConnectionError("connection reset")
+        return real(method, path, params, body)
+
+    monkeypatch.setattr(server, "_api", offline_team)
+    out = run([{"task_id": "86abc1xyz", "points": 3}, {"task_id": "ABC-1", "points": 5},
+               {"task_id": "ABC-2", "points": 5}])
+    first, second, third = out["results"]
+    assert first["verified"] is True
+    assert second["error"] == {"error": "workspace_lookup", "detail": "connection reset",
+                               "stage": "lookup"}
+    assert third["error"]["error"] == "not_attempted"

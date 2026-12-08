@@ -183,4 +183,4 @@ def test_err_includes_detail_only_when_present():
 def test_both_tools_are_registered():
     import asyncio
     names = {tool.name for tool in asyncio.run(server.mcp.list_tools())}
-    assert {"get_sprint_points", "set_sprint_points"} <= names
+    assert {"get_sprint_points", "set_sprint_points", "set_sprint_points_bulk"} <= names
