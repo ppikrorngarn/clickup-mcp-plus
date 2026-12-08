@@ -33,14 +33,22 @@ in whole or half steps.
 estimation pass over a sprint:
 
 - Every item is checked first, with the same rules as `set_sprint_points`. If any item is invalid
-  (bad id, bad points, duplicate task), nothing is written and the errors come back together.
-- At most 20 items per call, which takes about 25 seconds. Split bigger estimation passes into
+  (bad id, bad points, duplicate task), nothing is written: the result is
+  `{"error": "validation_failed", "written": 0, "errors": [{index, task_id, error}]}`, one entry per
+  invalid item.
+- At most 20 items per call, which takes about 26 seconds. Split bigger estimation passes into
   several calls so each stays inside your client's tool timeout.
-- Writes run one at a time, paced to stay under ClickUp's 100 requests per minute. On HTTP 429 the
-  server waits for `X-RateLimit-Reset` (at most 30 seconds) and retries once; if it is still
-  limited, the remaining items are reported as not attempted.
+- Writes run one at a time, paced to about 92 requests per minute, under ClickUp's 100. On HTTP
+  429 the server waits for `X-RateLimit-Reset` (at most 30 seconds) and retries once; if it is
+  still limited, the remaining items are reported as not attempted. Each item can wait twice
+  (write and read-back), so a call can take up to about 20 minutes when something else uses the
+  same token. If your client times out, some tasks
+  may already be written: run `get_sprint_points` or the same call again (writes are idempotent).
+- The server handles one tool call at a time, so other calls wait while a bulk call runs.
 - Each task is read back. The result lists `{task, requested, points, verified, error?}` per item
-  and a `summary` of `{ok, verified_count, failed_count}`.
+  and a `summary` of `{ok, verified_count, failed_count}`. A per-item `error` is an object with
+  `error`, `stage` (`write`, `read_back`, `lookup` or `skipped`) and usually `detail`; `status` is
+  there only when ClickUp answered the request.
 
 ### Checklists
 

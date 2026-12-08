@@ -42,6 +42,7 @@ def clean_env(monkeypatch):
     for name in ("CLICKUP_API_TOKEN", "CLICKUP_ENV_FILE", "CLICKUP_TEAM_ID"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(server, "_team_id_cache", None)
+    monkeypatch.setattr(server, "_last_headers", {})
     monkeypatch.setattr(server, "_member_cache", {})
 
 

@@ -214,8 +214,8 @@ def get_sprint_points(task_id: str) -> str:
 
 # --- Bulk Sprint Points -----------------------------------------------------
 
-BULK_MAX_ITEMS = 20        # about 25 s per call: stays inside typical MCP client tool timeouts
-BULK_ITEM_INTERVAL = 1.2   # seconds per item (one PUT + one GET) keeps a call under 100 req/min
+BULK_MAX_ITEMS = 20        # about 26 s per call: stays inside typical MCP client tool timeouts
+BULK_ITEM_INTERVAL = 1.3   # seconds per item (one PUT + one GET): about 92 req/min, under 100
 RATE_LIMIT_MAX_WAIT = 30.0
 
 
@@ -258,29 +258,32 @@ def set_sprint_points_bulk(items: list[dict[str, Any]]) -> str:
             continue
         task_id = item.get("task_id")
         tid = task_id.strip() if isinstance(task_id, str) else ""
+        problems = []
         if not (CUSTOM_ID_RE.match(tid) or SHORT_ID_RE.match(tid)):
-            errors.append({"index": index, "task_id": task_id,
-                           "error": "task_id must be a custom id (ABC-123) or a short id (86abc1xyz)"})
+            problems.append("task_id must be a custom id (ABC-123) or a short id (86abc1xyz)")
         elif tid.upper() in seen:
-            errors.append({"index": index, "task_id": task_id, "error": "duplicate task_id"})
-        seen.add(tid.upper())
+            problems.append("duplicate task_id")
+        else:
+            seen.add(tid.upper())
         points_error = _points_error(item.get("points"))
         if points_error:
-            errors.append({"index": index, "task_id": task_id, "error": points_error})
+            problems.append(points_error)
+        if problems:
+            errors.append({"index": index, "task_id": task_id, "error": "; ".join(problems)})
     if errors:
         return json.dumps({"error": "validation_failed", "written": 0, "errors": errors},
                           ensure_ascii=False)
 
     results: list[dict] = []
-    rate_limited = False
+    stop_reason = None  # once set, the remaining items are reported as not attempted
     last_start = None
     for item in items:
         task_id, points = item["task_id"].strip(), item["points"]
         result: dict[str, Any] = {"task": task_id, "requested": points, "points": None,
                                   "verified": False}
         results.append(result)
-        if rate_limited:
-            result["error"] = "not attempted: rate limit still reached"
+        if stop_reason:
+            result["error"] = {"error": "not_attempted", "detail": stop_reason, "stage": "skipped"}
             continue
         if last_start is not None:
             pause = BULK_ITEM_INTERVAL - (time.monotonic() - last_start)
@@ -289,18 +292,24 @@ def set_sprint_points_bulk(items: list[dict[str, Any]]) -> str:
         last_start = time.monotonic()
         try:
             path, params = _task_path(task_id)
-        except ValueError as exc:
-            result["error"] = str(exc)
+        except (ValueError, requests.RequestException) as exc:
+            # Only a failed workspace lookup gets here (ids were validated), and it would fail
+            # the same way for every remaining custom id.
+            result["error"] = {"error": "workspace_lookup", "detail": str(exc), "stage": "lookup"}
+            stop_reason = "workspace lookup failed"
             continue
-        status, data = _api_retry("PUT", path, params=params, body={"points": points})
-        if status != 200 or data.get("err"):
-            rate_limited = status == 429
-            result["error"] = json.loads(_err(status, data))
-            continue
-        status, data = _api_retry("GET", path, params=params)
-        if status != 200 or data.get("err"):
-            rate_limited = status == 429
-            result["error"] = {"read_back": json.loads(_err(status, data))}
+        for stage, method, body in (("write", "PUT", {"points": points}), ("read_back", "GET", None)):
+            try:
+                status, data = _api_retry(method, path, params=params, body=body)
+            except requests.RequestException as exc:
+                result["error"] = {"error": "network", "detail": str(exc), "stage": stage}
+                break
+            if status != 200 or data.get("err"):
+                if status == 429:
+                    stop_reason = "rate limit still reached"
+                result["error"] = {**json.loads(_err(status, data)), "stage": stage}
+                break
+        if "error" in result:
             continue
         current = _points_of(data)
         result.update(task=data.get("custom_id") or data.get("id") or task_id,
