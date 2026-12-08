@@ -1,0 +1,86 @@
+# clickup-mcp-plus
+
+Unofficial. Complements [ClickUp's official MCP server](https://help.clickup.com/hc/en-us/articles/33335772678423)
+with the operations it does not offer.
+
+`clickup-mcp-plus` is a small [Model Context Protocol](https://modelcontextprotocol.io) server that
+calls the ClickUp REST API v2 with your personal API token. Run it next to the official server:
+use the official one for everyday work, and this one for the gaps.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `get_sprint_points(task_id)` | Reads a task's Sprint Points and status. Read-only. |
+| `set_sprint_points(task_id, points)` | Sets Sprint Points, then reads the task back and returns `verified: true/false`. |
+
+Sprint Points is ClickUp's native points estimate (`PUT /api/v2/task/{id}` with `{"points": n}`).
+It is not a custom field, so the official server's custom-field tools cannot set it.
+
+`task_id` accepts a custom id (`ABC-123`) or a short id (`86abc1xyz`). `points` accepts 0.5 to 40
+in whole or half steps.
+
+## Requirements
+
+- [uv](https://docs.astral.sh/uv/). The server is a single-file script with inline dependencies,
+  so there is nothing to install.
+- A ClickUp personal API token: ClickUp > Settings > Apps > API Token.
+
+## Configuration
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `CLICKUP_API_TOKEN` | yes, unless `CLICKUP_ENV_FILE` is set | Your personal API token (`pk_...`). |
+| `CLICKUP_ENV_FILE` | no | Path to a dotenv file that defines `CLICKUP_API_TOKEN`, so the token stays out of client config. |
+| `CLICKUP_TEAM_ID` | no | Workspace id, used for custom task ids. If unset, the server uses the token's workspace when it has exactly one. |
+
+### Claude Code
+
+```bash
+claude mcp add clickup-mcp-plus \
+  --env CLICKUP_ENV_FILE=$HOME/.config/clickup/.env \
+  -- uv run --quiet --script /path/to/clickup-mcp-plus/server.py
+```
+
+### Claude Desktop, Cursor and other JSON clients
+
+```json
+{
+  "mcpServers": {
+    "clickup-mcp-plus": {
+      "command": "uv",
+      "args": ["run", "--quiet", "--script", "/path/to/clickup-mcp-plus/server.py"],
+      "env": { "CLICKUP_ENV_FILE": "/path/to/.env" }
+    }
+  }
+}
+```
+
+### OpenCode
+
+```jsonc
+"mcp": {
+  "clickup-mcp-plus": {
+    "type": "local",
+    "command": ["uv", "run", "--quiet", "--script", "/path/to/clickup-mcp-plus/server.py"],
+    "environment": { "CLICKUP_ENV_FILE": "/path/to/.env" }
+  }
+}
+```
+
+## Safety
+
+- The token is read from the environment or the dotenv file only. It is never printed, logged,
+  or returned in tool output.
+- `set_sprint_points` writes to ClickUp. Configure your client to ask before running it. In
+  OpenCode, for example: `{ "action": "clickup-mcp-plus_set_sprint_points", "effect": "ask" }`.
+- Every write is followed by a read-back, so a silent failure shows up as `verified: false`.
+
+## Adding a tool
+
+Each tool is a small `@mcp.tool()` function in `server.py` that calls `_api()`. Tools that write
+should read the result back and report whether it landed.
+
+## License
+
+[MIT](LICENSE)
