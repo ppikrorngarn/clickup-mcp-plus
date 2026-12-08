@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#   "mcp>=1.9,<2",
+#   "requests>=2.31",
+# ]
+# ///
+"""clickup-mcp-plus: ClickUp operations the official ClickUp MCP server does not offer.
+
+Talks to the ClickUp REST API v2 with a personal API token.
+
+Configuration (environment variables):
+  CLICKUP_API_TOKEN  Personal API token (pk_...). Required unless CLICKUP_ENV_FILE is set.
+  CLICKUP_ENV_FILE   Optional path to a dotenv file that defines CLICKUP_API_TOKEN.
+  CLICKUP_TEAM_ID    Optional workspace id, needed only for custom task ids (ABC-123).
+                     If unset, the server uses the token's workspace when it has exactly one.
+
+The token is never printed, logged, or returned in tool output.
+
+Run: uv run --script server.py   (stdio transport)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.parse
+
+import requests
+
+from mcp.server.fastmcp import FastMCP
+
+mcp = FastMCP("clickup-mcp-plus")
+
+API = "https://api.clickup.com/api/v2"
+CUSTOM_ID_RE = re.compile(r"^[A-Za-z]{2,10}-\d+$")
+SHORT_ID_RE = re.compile(r"^[a-z0-9]{7,12}$", re.IGNORECASE)
+
+_team_id_cache: str | None = None
+
+
+def _token() -> str | None:
+    tok = os.getenv("CLICKUP_API_TOKEN")
+    if tok:
+        return tok.strip()
+    env_file = os.getenv("CLICKUP_ENV_FILE")
+    if not env_file:
+        return None
+    try:
+        with open(os.path.expanduser(env_file), encoding="utf-8") as fh:
+            for line in fh:
+                match = re.match(r"^\s*(?:export\s+)?CLICKUP_API_TOKEN\s*=\s*(.+?)\s*$", line)
+                if match:
+                    return match.group(1).strip("\"'")
+    except OSError:
+        pass
+    return None
+
+
+def _api(method: str, path: str, params: dict[str, str] | None = None,
+         body: dict | None = None) -> tuple[int, dict]:
+    token = _token()
+    if not token:
+        return 0, {"error": "no_token",
+                   "detail": "Set CLICKUP_API_TOKEN, or CLICKUP_ENV_FILE pointing to a file that defines it"}
+    resp = requests.request(
+        method, f"{API}{path}",
+        headers={"Authorization": token, "Content-Type": "application/json"},
+        params=params, json=body, timeout=30,
+    )
+    try:
+        return resp.status_code, resp.json()
+    except ValueError:
+        return resp.status_code, {"error": "invalid_json", "body": resp.text[:200]}
+
+
+def _team_id() -> str:
+    """Workspace id for custom task ids: CLICKUP_TEAM_ID, else the token's only workspace."""
+    global _team_id_cache
+    if _team_id_cache:
+        return _team_id_cache
+    env_id = os.getenv("CLICKUP_TEAM_ID", "").strip()
+    if env_id:
+        _team_id_cache = env_id
+        return env_id
+    status, data = _api("GET", "/team")
+    if status != 200:
+        raise ValueError(data.get("detail") or data.get("err") or f"workspace lookup failed ({status})")
+    teams = data.get("teams", [])
+    if len(teams) != 1:
+        raise ValueError(
+            "Custom task ids need a workspace id: set CLICKUP_TEAM_ID "
+            f"(token sees {len(teams)} workspaces)"
+        )
+    _team_id_cache = str(teams[0]["id"])
+    return _team_id_cache
+
+
+def _task_path(task_id: str) -> tuple[str, dict[str, str]]:
+    """Custom ids (ABC-123) need custom_task_ids + team_id query params; short ids don't."""
+    tid = task_id.strip()
+    if CUSTOM_ID_RE.match(tid):
+        return (f"/task/{urllib.parse.quote(tid.upper())}",
+                {"custom_task_ids": "true", "team_id": _team_id()})
+    if SHORT_ID_RE.match(tid):
+        return f"/task/{tid}", {}
+    raise ValueError(
+        f"Unrecognised task id '{task_id}': use a custom id (ABC-123) or a short id (86abc1xyz)"
+    )
+
+
+def _points_of(data: dict) -> float | None:
+    """v2 returns points either as a number or as {'current': n} depending on endpoint."""
+    points = data.get("points")
+    if isinstance(points, dict):
+        return points.get("current")
+    if isinstance(points, (int, float)):
+        return float(points)
+    return None
+
+
+def _err(status: int, data: dict) -> str:
+    detail = data.get("detail") or data.get("err")
+    return json.dumps({"error": data.get("error", "unknown"), "status": status,
+                       **({"detail": detail} if detail else {})})
+
+
+def _read_task(task_id: str) -> tuple[str, dict]:
+    """GET the task; returns (error_json_or_empty, data)."""
+    try:
+        path, params = _task_path(task_id)
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)}), {}
+    status, data = _api("GET", path, params=params)
+    if status != 200 or data.get("err"):
+        return _err(status, data), {}
+    return "", data
+
+
+@mcp.tool()
+def set_sprint_points(task_id: str, points: float) -> str:
+    """Set Sprint Points (ClickUp's native points estimate) on a task, then read it back to verify.
+    task_id: custom id (ABC-123) or short id. points: 0.5 to 40, in whole or half steps.
+    This writes to ClickUp."""
+    if not isinstance(points, (int, float)) or points <= 0 or points > 40:
+        return json.dumps({"error": "points must be a number from 0.5 to 40"})
+    if points * 2 != int(points * 2):
+        return json.dumps({"error": "points must be a whole or half number (0.5 steps)"})
+    try:
+        path, params = _task_path(task_id)
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    status, data = _api("PUT", path, params=params, body={"points": points})
+    if status != 200 or data.get("err"):
+        return _err(status, data)
+    read_err, read_data = _read_task(task_id)
+    if read_err:
+        return json.dumps({"ok": True, "write_status": status, "read_back_error": json.loads(read_err)})
+    current = _points_of(read_data)
+    return json.dumps(
+        {"ok": True, "task": read_data.get("custom_id") or read_data.get("id"),
+         "points": current, "requested": points,
+         "status": read_data.get("status", {}).get("status", ""),
+         "verified": current == float(points)},
+        ensure_ascii=False,
+    )
+
+
+@mcp.tool()
+def get_sprint_points(task_id: str) -> str:
+    """Read Sprint Points and status for a task without writing. Custom id or short id."""
+    read_err, read_data = _read_task(task_id)
+    if read_err:
+        return read_err
+    return json.dumps(
+        {"task": read_data.get("custom_id") or read_data.get("id"),
+         "points": _points_of(read_data),
+         "status": read_data.get("status", {}).get("status", "")},
+        ensure_ascii=False,
+    )
+
+
+if __name__ == "__main__":
+    mcp.run()
