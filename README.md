@@ -20,6 +20,7 @@ use the official one for everyday work, and this one for the gaps.
 | `delete_checklist_item(checklist_id, item_id, task_id=None)` | Deletes one item. |
 | `delete_checklist(checklist_id, task_id=None)` | Deletes a checklist and all its items. |
 | `find_member(query, limit=5)` | Finds workspace members by name, nickname, email or initials. Read-only. |
+| `get_custom_fields(task_id)` | Lists a task's custom fields: id, name, type and current value, plus option names for dropdowns. Read-only. |
 
 Sprint Points is ClickUp's native points estimate (`PUT /api/v2/task/{id}` with `{"points": n}`).
 It is not a custom field, so the official server's custom-field tools cannot set it.
