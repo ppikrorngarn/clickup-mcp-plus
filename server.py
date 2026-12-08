@@ -13,7 +13,8 @@ Talks to the ClickUp REST API v2 with a personal API token.
 Configuration (environment variables):
   CLICKUP_API_TOKEN  Personal API token (pk_...). Required unless CLICKUP_ENV_FILE is set.
   CLICKUP_ENV_FILE   Optional path to a dotenv file that defines CLICKUP_API_TOKEN.
-  CLICKUP_TEAM_ID    Optional workspace id, needed only for custom task ids (ABC-123).
+  CLICKUP_TEAM_ID    Optional workspace id, used for custom task ids (ABC-123) and
+                     member lookup.
                      If unset, the server uses the token's workspace when it has exactly one.
 
 The token is never printed, logged, or returned in tool output.
@@ -27,6 +28,8 @@ import json
 import math
 import os
 import re
+import time
+import unicodedata
 import urllib.parse
 
 import requests
@@ -407,6 +410,110 @@ def delete_checklist(checklist_id: str, task_id: str | None = None) -> str:
                            "read_back_error": json.loads(read_err)})
     gone = _find_checklist(_checklists_of(read_data), cid) is None
     return json.dumps({"ok": True, "checklist_id": cid, "verified": gone})
+
+
+MEMBER_CACHE_TTL = 300  # seconds
+_member_cache: dict[str, tuple[float, list[dict]]] = {}
+
+# Match tiers, best first. Lower rank wins.
+_MATCH_RANK = {"exact": 0, "prefix": 1, "token_prefix": 2, "initials": 3, "substring": 4}
+
+
+def _fold(text: str) -> str:
+    """Case- and accent-insensitive form for matching."""
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).casefold().strip()
+
+
+def _tokens(text: str) -> list[str]:
+    return [tok for tok in re.split(r"[\s._\-@,()]+", _fold(text)) if tok]
+
+
+def _workspace_members() -> list[dict]:
+    """Members of the configured workspace, cached in-process for MEMBER_CACHE_TTL seconds."""
+    team_id = _team_id()
+    cached = _member_cache.get(team_id)
+    if cached and time.monotonic() - cached[0] < MEMBER_CACHE_TTL:
+        return cached[1]
+    status, data = _api("GET", "/team")
+    if status != 200 or data.get("err"):
+        raise ValueError(data.get("detail") or data.get("err") or f"member lookup failed ({status})")
+    team = next((t for t in data.get("teams", []) if str(t.get("id")) == team_id), None)
+    if team is None:
+        raise ValueError(f"Workspace {team_id} is not visible to this token")
+    members = []
+    for entry in team.get("members", []):
+        user = entry.get("user") or {}
+        if user.get("id") is None:
+            continue
+        members.append({"id": user.get("id"), "username": user.get("username") or "",
+                        "email": user.get("email") or "", "initials": user.get("initials") or ""})
+    _member_cache[team_id] = (time.monotonic(), members)
+    return members
+
+
+def _match_member(query: str, member: dict) -> tuple[str, str] | None:
+    """Best (tier, reason) for one member, or None. query is already folded."""
+    username = _fold(member["username"])
+    local = _fold(member["email"].split("@", 1)[0])
+    name_tokens = _tokens(member["username"])
+    email_tokens = _tokens(local)
+    initials = {_fold(member["initials"])} if member["initials"] else set()
+    if len(name_tokens) > 1:
+        initials.add("".join(tok[0] for tok in name_tokens))
+    initials.discard("")
+
+    if query == username:
+        return "exact", "username"
+    if query in name_tokens:
+        return "exact", "name token"
+    if local and query == local:
+        return "exact", "email local part"
+    if query in email_tokens:
+        return "exact", "email token"
+    if username.startswith(query):
+        return "prefix", "username"
+    if local.startswith(query):
+        return "prefix", "email local part"
+    if any(tok.startswith(query) for tok in name_tokens):
+        return "token_prefix", "name token"
+    if any(tok.startswith(query) for tok in email_tokens):
+        return "token_prefix", "email token"
+    if query in initials:
+        return "initials", "initials"
+    if query in username:
+        return "substring", "username"
+    if query in local:
+        return "substring", "email local part"
+    return None
+
+
+@mcp.tool()
+def find_member(query: str, limit: int = 5) -> str:
+    """Find workspace members by name, nickname, email or initials. Read-only.
+    Matches the username, each name token, the email local part and initials, case-insensitively,
+    so a short name or nickname finds a member whose username is the full name.
+    Ranking: exact > prefix > token prefix > initials > substring.
+    limit: 1 to 50 results (default 5). The member list is cached for 5 minutes."""
+    q = _fold(query if isinstance(query, str) else "")
+    if not q:
+        return json.dumps({"error": "query must be a non-empty string"})
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or limit > 50:
+        return json.dumps({"error": "limit must be an integer from 1 to 50"})
+    try:
+        members = _workspace_members()
+    except (ValueError, requests.RequestException) as exc:
+        return json.dumps({"error": str(exc)})
+    scored = []
+    for member in members:
+        hit = _match_member(q, member)
+        if hit:
+            tier, field = hit
+            scored.append((_MATCH_RANK[tier], _fold(member["username"]), member, f"{tier}: {field}"))
+    scored.sort(key=lambda row: (row[0], row[1]))
+    matches = [{**member, "match": reason} for _, _, member, reason in scored[:limit]]
+    return json.dumps({"query": query.strip(), "total_matches": len(scored), "matches": matches},
+                      ensure_ascii=False)
 
 
 if __name__ == "__main__":
