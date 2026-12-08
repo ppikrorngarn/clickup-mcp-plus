@@ -13,6 +13,7 @@ use the official one for everyday work, and this one for the gaps.
 |---|---|
 | `get_sprint_points(task_id)` | Reads a task's Sprint Points and status. Read-only. |
 | `set_sprint_points(task_id, points)` | Sets Sprint Points, then reads the task back and returns `verified: true/false`. |
+| `set_sprint_points_bulk(items)` | Sets Sprint Points on up to 20 tasks in one call, reading each back. |
 | `get_checklists(task_id)` | Lists a task's checklists with their items and resolved state. Read-only. |
 | `create_checklist(task_id, name, items=[])` | Creates a checklist, adds the items in order, reads the task back and returns `checklist_id`, `item_ids` and `verified`. |
 | `update_checklist_item(checklist_id, item_id, resolved=None, name=None, task_id=None)` | Resolves, unresolves or renames an item and returns `verified`. |
@@ -25,6 +26,21 @@ It is not a custom field, so the official server's custom-field tools cannot set
 
 `task_id` accepts a custom id (`ABC-123`) or a short id (`86abc1xyz`). `points` accepts 0.5 to 40
 in whole or half steps.
+
+### Bulk estimation
+
+`set_sprint_points_bulk` takes a list of `{"task_id": "ABC-123", "points": 3}` items, for an
+estimation pass over a sprint:
+
+- Every item is checked first, with the same rules as `set_sprint_points`. If any item is invalid
+  (bad id, bad points, duplicate task), nothing is written and the errors come back together.
+- At most 20 items per call, which takes about 25 seconds. Split bigger estimation passes into
+  several calls so each stays inside your client's tool timeout.
+- Writes run one at a time, paced to stay under ClickUp's 100 requests per minute. On HTTP 429 the
+  server waits for `X-RateLimit-Reset` (at most 30 seconds) and retries once; if it is still
+  limited, the remaining items are reported as not attempted.
+- Each task is read back. The result lists `{task, requested, points, verified, error?}` per item
+  and a `summary` of `{ok, verified_count, failed_count}`.
 
 ### Checklists
 
@@ -100,9 +116,11 @@ claude mcp add clickup-mcp-plus \
 
 - The token is read from the environment or the dotenv file only. It is never printed, logged,
   or returned in tool output.
-- `set_sprint_points`, `create_checklist` and `update_checklist_item` write to ClickUp, and
-  `delete_checklist_item` and `delete_checklist` delete data. Configure your client to ask before
-  running them. In OpenCode, for example: `{ "action": "clickup-mcp-plus_set_sprint_points", "effect": "ask" }`.
+- `set_sprint_points`, `set_sprint_points_bulk`, `create_checklist` and `update_checklist_item`
+  write to ClickUp, and `delete_checklist_item` and `delete_checklist` delete data. Configure your
+  client to ask before running them. In OpenCode, for example:
+  `{ "action": "clickup-mcp-plus_set_sprint_points", "effect": "ask" }`, and the same for each of
+  the other write tools.
 - Writes are verified, so a silent failure shows up as `verified: false`: by reading the task
   back, or for checklist updates and deletes without `task_id`, from the update response (updates)
   or not at all (deletes return `verified: null`).

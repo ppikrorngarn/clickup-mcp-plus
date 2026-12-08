@@ -31,6 +31,7 @@ import re
 import time
 import unicodedata
 import urllib.parse
+from typing import Any
 
 import requests
 
@@ -43,6 +44,7 @@ CUSTOM_ID_RE = re.compile(r"^[A-Za-z]{2,10}-\d+$")
 SHORT_ID_RE = re.compile(r"^[a-z0-9]{7,12}$", re.IGNORECASE)
 
 _team_id_cache: str | None = None
+_last_headers: dict[str, str] = {}
 
 
 def _token() -> str | None:
@@ -74,6 +76,8 @@ def _api(method: str, path: str, params: dict[str, str] | None = None,
         headers={"Authorization": token, "Content-Type": "application/json"},
         params=params, json=body, timeout=30,
     )
+    _last_headers.clear()
+    _last_headers.update(resp.headers or {})
     try:
         return resp.status_code, resp.json()
     except ValueError:
@@ -204,6 +208,110 @@ def get_sprint_points(task_id: str) -> str:
         {"task": read_data.get("custom_id") or read_data.get("id"),
          "points": _points_of(read_data),
          "status": read_data.get("status", {}).get("status", "")},
+        ensure_ascii=False,
+    )
+
+
+# --- Bulk Sprint Points -----------------------------------------------------
+
+BULK_MAX_ITEMS = 20        # about 25 s per call: stays inside typical MCP client tool timeouts
+BULK_ITEM_INTERVAL = 1.2   # seconds per item (one PUT + one GET) keeps a call under 100 req/min
+RATE_LIMIT_MAX_WAIT = 30.0
+
+
+def _rate_limit_wait() -> float:
+    """Seconds until X-RateLimit-Reset (a unix timestamp) from the last response."""
+    reset = _last_headers.get("X-RateLimit-Reset") or _last_headers.get("x-ratelimit-reset")
+    try:
+        wait = float(reset) - time.time()
+    except (TypeError, ValueError):
+        wait = RATE_LIMIT_MAX_WAIT
+    return min(max(wait, 1.0), RATE_LIMIT_MAX_WAIT)
+
+
+def _api_retry(method: str, path: str, params: dict[str, str] | None = None,
+               body: dict | None = None) -> tuple[int, dict]:
+    """_api, but on HTTP 429 wait for the rate-limit reset and retry once."""
+    status, data = _api(method, path, params=params, body=body)
+    if status == 429:
+        time.sleep(_rate_limit_wait())
+        status, data = _api(method, path, params=params, body=body)
+    return status, data
+
+
+@mcp.tool()
+def set_sprint_points_bulk(items: list[dict[str, Any]]) -> str:
+    """Set Sprint Points on several tasks in one call, for estimation passes.
+    items: up to 20 of {"task_id": "ABC-123", "points": 3}. Same rules as set_sprint_points.
+    Every item is validated first; if any is invalid, nothing is written.
+    Writes run one at a time, paced for ClickUp's rate limit, and each task is read back.
+    This writes to ClickUp."""
+    if not isinstance(items, list) or not items:
+        return json.dumps({"error": "items must be a non-empty list of {task_id, points}"})
+    if len(items) > BULK_MAX_ITEMS:
+        return json.dumps({"error": f"at most {BULK_MAX_ITEMS} items per call (got {len(items)})"})
+
+    errors, seen = [], set()
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            errors.append({"index": index, "error": "item must be an object with task_id and points"})
+            continue
+        task_id = item.get("task_id")
+        tid = task_id.strip() if isinstance(task_id, str) else ""
+        if not (CUSTOM_ID_RE.match(tid) or SHORT_ID_RE.match(tid)):
+            errors.append({"index": index, "task_id": task_id,
+                           "error": "task_id must be a custom id (ABC-123) or a short id (86abc1xyz)"})
+        elif tid.upper() in seen:
+            errors.append({"index": index, "task_id": task_id, "error": "duplicate task_id"})
+        seen.add(tid.upper())
+        points_error = _points_error(item.get("points"))
+        if points_error:
+            errors.append({"index": index, "task_id": task_id, "error": points_error})
+    if errors:
+        return json.dumps({"error": "validation_failed", "written": 0, "errors": errors},
+                          ensure_ascii=False)
+
+    results: list[dict] = []
+    rate_limited = False
+    last_start = None
+    for item in items:
+        task_id, points = item["task_id"].strip(), item["points"]
+        result: dict[str, Any] = {"task": task_id, "requested": points, "points": None,
+                                  "verified": False}
+        results.append(result)
+        if rate_limited:
+            result["error"] = "not attempted: rate limit still reached"
+            continue
+        if last_start is not None:
+            pause = BULK_ITEM_INTERVAL - (time.monotonic() - last_start)
+            if pause > 0:
+                time.sleep(pause)
+        last_start = time.monotonic()
+        try:
+            path, params = _task_path(task_id)
+        except ValueError as exc:
+            result["error"] = str(exc)
+            continue
+        status, data = _api_retry("PUT", path, params=params, body={"points": points})
+        if status != 200 or data.get("err"):
+            rate_limited = status == 429
+            result["error"] = json.loads(_err(status, data))
+            continue
+        status, data = _api_retry("GET", path, params=params)
+        if status != 200 or data.get("err"):
+            rate_limited = status == 429
+            result["error"] = {"read_back": json.loads(_err(status, data))}
+            continue
+        current = _points_of(data)
+        result.update(task=data.get("custom_id") or data.get("id") or task_id,
+                      points=current, verified=current == float(points))
+
+    verified_count = sum(1 for r in results if r["verified"])
+    failed_count = len(results) - verified_count
+    return json.dumps(
+        {"summary": {"ok": failed_count == 0, "verified_count": verified_count,
+                     "failed_count": failed_count},
+         "results": results},
         ensure_ascii=False,
     )
 

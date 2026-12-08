@@ -52,10 +52,11 @@ def test_no_token_anywhere(monkeypatch, tmp_path):
 # --- _api ---------------------------------------------------------------------------------
 
 class FakeResponse:
-    def __init__(self, status, payload=None, text=""):
+    def __init__(self, status, payload=None, text="", headers=None):
         self.status_code = status
         self._payload = payload
         self.text = text
+        self.headers = headers or {}
 
     def json(self):
         if self._payload is None:
