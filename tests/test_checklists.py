@@ -180,3 +180,25 @@ def test_delete_checklist_right_task_verified(fake):
     created = _make_checklist()
     out = json.loads(server.delete_checklist(created["checklist_id"], task_id=TASK))
     assert out["verified"] is True and fake.checklists == []
+
+
+def test_duplicate_item_names_get_distinct_ids(fake):
+    out = json.loads(server.create_checklist(TASK, "release", ["dup", "dup"]))
+    assert out["verified"] is True
+    assert len(set(out["item_ids"])) == 2 and None not in out["item_ids"]
+
+
+def test_update_both_fields_at_once(fake):
+    created = json.loads(server.create_checklist(TASK, "release", ["build"]))
+    out = json.loads(server.update_checklist_item(created["checklist_id"], created["item_ids"][0],
+                                                  resolved=True, name="build v2", task_id=TASK))
+    assert out["requested"] == {"resolved": True, "name": "build v2"}
+    assert out["item"]["name"] == "build v2" and out["item"]["resolved"] is True
+    assert out["verified"] is True
+
+
+def test_checklist_tools_are_registered():
+    import asyncio
+    names = {tool.name for tool in asyncio.run(server.mcp.list_tools())}
+    assert {"get_checklists", "create_checklist", "update_checklist_item",
+            "delete_checklist_item", "delete_checklist"} <= names
