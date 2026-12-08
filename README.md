@@ -42,10 +42,11 @@ checks the checklist ClickUp returns from the update, and the delete tools retur
 `find_member` finds people by the name others actually use. A member whose ClickUp username is a
 full name ("Kittipong Wongsakul") is found by a short name or nickname ("Kitti", or "KP" when the email is
 `kp@...`) as long as it matches the username, a name token, the email local part or the initials. Matching is
-case- and accent-insensitive, and results are ranked exact > prefix > token prefix > initials >
-substring. Each result has `id`, `username`, `email`, `initials` and `match` (the tier and the
-field that matched). The member list comes from `GET /api/v2/team` for the configured workspace
-and is cached in-process for 5 minutes.
+case- and accent-insensitive. A query containing `@` is matched only against the whole username or email
+address. Results are ranked exact > prefix > token prefix > initials > substring. Each result
+has `id`, `username`, `email`, `initials` and `match` (the tier and the field that matched). The
+member list comes from `GET /api/v2/team` for the configured workspace and is cached in-process
+for 5 minutes.
 
 ## Requirements
 

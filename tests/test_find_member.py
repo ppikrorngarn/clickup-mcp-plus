@@ -32,9 +32,7 @@ def members_api(monkeypatch):
     monkeypatch.setattr(server, "_api", _api)
     monkeypatch.setenv("CLICKUP_TEAM_ID", TEAM_ID)
     monkeypatch.setattr(server, "_team_id_cache", None)
-    server._member_cache.clear()
-    yield calls
-    server._member_cache.clear()
+    return calls
 
 
 def _find(query, limit=5):
@@ -143,9 +141,8 @@ def test_api_error_is_reported(monkeypatch):
     monkeypatch.setattr(server, "_api", lambda *a, **k: (401, {"err": "Token invalid", "ECODE": "OAUTH_025"}))
     monkeypatch.setenv("CLICKUP_TEAM_ID", TEAM_ID)
     monkeypatch.setattr(server, "_team_id_cache", None)
-    server._member_cache.clear()
     out = json.loads(server.find_member("jo"))
-    assert out == {"error": "Token invalid"}
+    assert out == {"error": "unknown", "status": 401, "detail": "Token invalid"}
 
 
 def test_unknown_workspace_is_reported(members_api, monkeypatch):
@@ -165,7 +162,6 @@ EMAIL_MEMBERS = [
 
 def _email_team(fake_api, monkeypatch):
     monkeypatch.setenv("CLICKUP_TEAM_ID", TEAM_ID)
-    server._member_cache.clear()
     fake_api.on("GET", "/team", (200, {"teams": [{"id": TEAM_ID, "members": EMAIL_MEMBERS}]}))
 
 
@@ -190,3 +186,37 @@ def test_email_substring(fake_api, monkeypatch):
 def test_members_without_id_are_skipped(fake_api, monkeypatch):
     _email_team(fake_api, monkeypatch)
     assert _find("gone")["matches"] == []
+
+
+def test_full_email_matches_only_that_member(members_api):
+    out = _find("KP@Example.com")
+    assert [m["id"] for m in out["matches"]] == [103]
+    assert out["matches"][0]["match"] == "exact: email"
+    assert _find("kp@other.example")["matches"] == []
+
+
+def test_single_workspace_found_with_one_request(fake_api):
+    fake_api.on("GET", "/team", (200, {"teams": [{"id": TEAM_ID, "members": EMAIL_MEMBERS}]}))
+    assert _find("quinn")["matches"][0]["id"] == 201
+    assert fake_api.methods() == ["GET"]
+    assert server._team_id_cache == TEAM_ID
+
+
+def test_several_workspaces_need_team_id(fake_api):
+    fake_api.on("GET", "/team", (200, {"teams": [{"id": "1", "members": []}, {"id": "2", "members": []}]}))
+    error = _find("quinn")["error"]
+    assert "set CLICKUP_TEAM_ID" in error and "sees 2 workspaces" in error
+    assert server._member_cache == {}
+
+
+def test_find_member_is_registered():
+    import asyncio
+    names = {tool.name for tool in asyncio.run(server.mcp.list_tools())}
+    assert "find_member" in names
+
+
+def test_username_with_at_sign_still_matches(fake_api, monkeypatch):
+    monkeypatch.setenv("CLICKUP_TEAM_ID", TEAM_ID)
+    fake_api.on("GET", "/team", (200, {"teams": [{"id": TEAM_ID, "members": [
+        {"user": {"id": 301, "username": "ops@night", "email": "ops@example.com"}}]}]}))
+    assert _find("Ops@Night")["matches"][0]["match"] == "exact: username"

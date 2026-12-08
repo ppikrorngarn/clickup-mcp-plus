@@ -82,20 +82,33 @@ def _api(method: str, path: str, params: dict[str, str] | None = None,
 
 def _team_id() -> str:
     """Workspace id for custom task ids: CLICKUP_TEAM_ID, else the token's only workspace."""
+    known = _known_team_id()
+    if known:
+        return known
+    status, data = _api("GET", "/team")
+    if status != 200:
+        raise ValueError(data.get("detail") or data.get("err") or f"workspace lookup failed ({status})")
+    return _team_id_from(data)
+
+
+def _known_team_id() -> str | None:
+    """The workspace id from the cache or CLICKUP_TEAM_ID, without calling the API."""
     global _team_id_cache
     if _team_id_cache:
         return _team_id_cache
     env_id = os.getenv("CLICKUP_TEAM_ID", "").strip()
     if env_id:
         _team_id_cache = env_id
-        return env_id
-    status, data = _api("GET", "/team")
-    if status != 200:
-        raise ValueError(data.get("detail") or data.get("err") or f"workspace lookup failed ({status})")
+    return _team_id_cache
+
+
+def _team_id_from(data: dict) -> str:
+    """Pick the workspace from a GET /team payload: only when the token sees exactly one."""
+    global _team_id_cache
     teams = data.get("teams", [])
     if len(teams) != 1:
         raise ValueError(
-            "Custom task ids need a workspace id: set CLICKUP_TEAM_ID "
+            "A workspace id is needed: set CLICKUP_TEAM_ID "
             f"(token sees {len(teams)} workspaces)"
         )
     _team_id_cache = str(teams[0]["id"])
@@ -412,6 +425,8 @@ def delete_checklist(checklist_id: str, task_id: str | None = None) -> str:
     return json.dumps({"ok": True, "checklist_id": cid, "verified": gone})
 
 
+# --- Members ----------------------------------------------------------------
+
 MEMBER_CACHE_TTL = 300  # seconds
 _member_cache: dict[str, tuple[float, list[dict]]] = {}
 
@@ -429,15 +444,25 @@ def _tokens(text: str) -> list[str]:
     return [tok for tok in re.split(r"[\s._\-@,()]+", _fold(text)) if tok]
 
 
+class _ApiError(Exception):
+    """An API call failed; find_member reports it in the shared _err shape."""
+
+    def __init__(self, status: int, data: dict):
+        super().__init__(status)
+        self.status, self.data = status, data
+
+
 def _workspace_members() -> list[dict]:
-    """Members of the configured workspace, cached in-process for MEMBER_CACHE_TTL seconds."""
-    team_id = _team_id()
-    cached = _member_cache.get(team_id)
+    """Members of the configured workspace, cached in-process for MEMBER_CACHE_TTL seconds.
+    One GET /team serves both the member list and, when needed, the workspace id."""
+    team_id = _known_team_id()
+    cached = _member_cache.get(team_id) if team_id else None
     if cached and time.monotonic() - cached[0] < MEMBER_CACHE_TTL:
         return cached[1]
     status, data = _api("GET", "/team")
     if status != 200 or data.get("err"):
-        raise ValueError(data.get("detail") or data.get("err") or f"member lookup failed ({status})")
+        raise _ApiError(status, data)
+    team_id = team_id or _team_id_from(data)
     team = next((t for t in data.get("teams", []) if str(t.get("id")) == team_id), None)
     if team is None:
         raise ValueError(f"Workspace {team_id} is not visible to this token")
@@ -465,6 +490,8 @@ def _match_member(query: str, member: dict) -> tuple[str, str] | None:
 
     if query == username:
         return "exact", "username"
+    if "@" in query:
+        return ("exact", "email") if member["email"] and query == _fold(member["email"]) else None
     if query in name_tokens:
         return "exact", "name token"
     if local and query == local:
@@ -491,8 +518,9 @@ def _match_member(query: str, member: dict) -> tuple[str, str] | None:
 @mcp.tool()
 def find_member(query: str, limit: int = 5) -> str:
     """Find workspace members by name, nickname, email or initials. Read-only.
-    Matches the username, each name token, the email local part and initials, case-insensitively,
-    so a short name or nickname finds a member whose username is the full name.
+    Matches the username, each name token, the email local part and initials, case- and
+    accent-insensitively, so a short name or nickname finds a member whose username is the full
+    name. A query with "@" must be the whole username or email address.
     Ranking: exact > prefix > token prefix > initials > substring.
     limit: 1 to 50 results (default 5). The member list is cached for 5 minutes."""
     q = _fold(query if isinstance(query, str) else "")
@@ -502,6 +530,8 @@ def find_member(query: str, limit: int = 5) -> str:
         return json.dumps({"error": "limit must be an integer from 1 to 50"})
     try:
         members = _workspace_members()
+    except _ApiError as exc:
+        return _err(exc.status, exc.data)
     except (ValueError, requests.RequestException) as exc:
         return json.dumps({"error": str(exc)})
     scored = []
