@@ -705,5 +705,34 @@ def get_custom_fields(task_id: str) -> str:
     )
 
 
+@mcp.tool()
+def clear_custom_field(task_id: str, field_id: str) -> str:
+    """Remove a custom field's value from a task (works for dropdowns, which cannot be set
+    to an empty value), then read the task back to verify the field is empty.
+    task_id: custom id (ABC-123) or short id. field_id: the field's uuid (see get_custom_fields).
+    This writes to ClickUp."""
+    fid = field_id.strip()
+    if not FIELD_ID_RE.match(fid):
+        return json.dumps({"error": f"field_id must be a custom field uuid, got '{field_id}'"})
+    try:
+        path, params = _task_path(task_id)
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
+    status, data = _api("DELETE", f"{path}/field/{fid}", params=params)
+    if status != 200 or data.get("err"):
+        return _err(status, data)
+    read_err, read_data = _read_task(task_id)
+    if read_err:
+        return json.dumps({"ok": True, "write_status": status, "read_back_error": json.loads(read_err)})
+    field = next((f for f in read_data.get("custom_fields", []) or [] if f.get("id") == fid), None)
+    result = {"ok": True, "task": read_data.get("custom_id") or read_data.get("id"), "field_id": fid}
+    if field is None:
+        result.update({"verified": False, "detail": "field not found on the task after the write"})
+    else:
+        result.update({"field": field.get("name"), "value": field.get("value"),
+                       "verified": not _has_value(field.get("value"))})
+    return json.dumps(result, ensure_ascii=False)
+
+
 if __name__ == "__main__":
     mcp.run()

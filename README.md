@@ -21,6 +21,7 @@ use the official one for everyday work, and this one for the gaps.
 | `delete_checklist(checklist_id, task_id=None)` | Deletes a checklist and all its items. |
 | `find_member(query, limit=5)` | Finds workspace members by name, nickname, email or initials. Read-only. |
 | `get_custom_fields(task_id)` | Lists a task's custom fields: id, name, type and current value, plus option names for dropdowns. Read-only. |
+| `clear_custom_field(task_id, field_id)` | Removes a custom field's value, then reads the task back and returns `verified: true/false`. |
 
 Sprint Points is ClickUp's native points estimate (`PUT /api/v2/task/{id}` with `{"points": n}`).
 It is not a custom field, so the official server's custom-field tools cannot set it.
@@ -43,8 +44,8 @@ estimation pass over a sprint:
   429 the server waits for `X-RateLimit-Reset` (at most 30 seconds) and retries once; if it is
   still limited, the remaining items are reported as not attempted. Each item can wait twice
   (write and read-back), so a call can take up to about 20 minutes when something else uses the
-  same token. If your client times out, some tasks
-  may already be written: run `get_sprint_points` or the same call again (writes are idempotent).
+  same token. If your client times out, some tasks may already be written: run
+  `get_sprint_points` or the same call again (writes are idempotent).
 - The server handles one tool call at a time, so other calls wait while a bulk call runs.
 - Each task is read back. The result lists `{task, requested, points, verified, error?}` per item
   and a `summary` of `{ok, verified_count, failed_count}`. A per-item `error` is an object with
@@ -72,6 +73,13 @@ address. Results are ranked exact > prefix > token prefix > initials > substring
 has `id`, `username`, `email`, `initials` and `match` (the tier and the field that matched). The
 member list comes from `GET /api/v2/team` for the configured workspace and is cached in-process
 for 5 minutes.
+
+### Custom fields
+
+Dropdown custom fields cannot be cleared by setting an empty value: the API rejects it with
+"Value must be an option index or uuid". `clear_custom_field` uses
+`DELETE /api/v2/task/{id}/field/{field_id}` (Remove Custom Field Value) instead. Find the
+`field_id` with `get_custom_fields`.
 
 ## Requirements
 
@@ -125,9 +133,9 @@ claude mcp add clickup-mcp-plus \
 
 - The token is read from the environment or the dotenv file only. It is never printed, logged,
   or returned in tool output.
-- `set_sprint_points`, `set_sprint_points_bulk`, `create_checklist` and `update_checklist_item`
-  write to ClickUp, and `delete_checklist_item` and `delete_checklist` delete data. Configure your
-  client to ask before running them. In OpenCode, for example:
+- `set_sprint_points`, `set_sprint_points_bulk`, `create_checklist`, `update_checklist_item` and
+  `clear_custom_field` write to ClickUp, and `delete_checklist_item` and `delete_checklist` delete
+  data. Configure your client to ask before running them. In OpenCode, for example:
   `{ "action": "clickup-mcp-plus_set_sprint_points", "effect": "ask" }`, and the same for each of
   the other write tools.
 - Writes are verified, so a silent failure shows up as `verified: false`: by reading the task
