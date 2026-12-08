@@ -33,7 +33,9 @@ checklists from the task itself (`task.checklists[].items[]`).
 
 Checklist and item endpoints do not take a task id, so pass the optional `task_id` to the update and
 delete tools to verify by reading the task back. Without it, `update_checklist_item` checks the
-checklist ClickUp returns from the update, and the delete tools return `verified: null`.
+checklist ClickUp returns from the update, and the delete tools return `verified: null`. With
+`task_id`, the delete tools first check the checklist (and item) are on that task, and delete
+nothing if they are not.
 
 ## Requirements
 

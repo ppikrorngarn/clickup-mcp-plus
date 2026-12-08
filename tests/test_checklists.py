@@ -7,6 +7,7 @@ import pytest
 import server
 
 TASK = "86abc1xyz"
+OTHER = "86xyz9abc"
 CID = "aaaaaaaa-1111-2222-3333-444444444444"
 I1 = "bbbbbbbb-1111-2222-3333-444444444444"
 I2 = "cccccccc-1111-2222-3333-444444444444"
@@ -27,6 +28,8 @@ class FakeClickUp:
         self.calls.append((method, path, params, body))
         if method == "GET" and path == f"/task/{TASK}":
             return 200, {"id": TASK, "custom_id": None, "checklists": self.checklists}
+        if method == "GET" and path == f"/task/{OTHER}":
+            return 200, {"id": OTHER, "custom_id": None, "checklists": []}
         if method == "POST" and path == f"/task/{TASK}/checklist":
             cl = {"id": next(self._ids), "name": body["name"], "resolved": 0,
                   "unresolved": 0, "items": []}
@@ -143,3 +146,37 @@ def test_bad_input_never_calls_api(monkeypatch, call):
 
     monkeypatch.setattr(server, "_api", boom)
     assert "error" in json.loads(call())
+
+
+def _make_checklist():
+    return json.loads(server.create_checklist(TASK, "release", ["build", "ship"]))
+
+
+def test_delete_checklist_wrong_task_deletes_nothing(fake):
+    created = _make_checklist()
+    out = json.loads(server.delete_checklist(created["checklist_id"], task_id=OTHER))
+    assert "nothing deleted" in out["error"]
+    assert not any(c[0] == "DELETE" for c in fake.calls)
+    assert len(fake.checklists) == 1
+
+
+def test_delete_item_wrong_task_deletes_nothing(fake):
+    created = _make_checklist()
+    out = json.loads(server.delete_checklist_item(created["checklist_id"], created["item_ids"][0],
+                                                  task_id=OTHER))
+    assert "nothing deleted" in out["error"]
+    assert not any(c[0] == "DELETE" for c in fake.calls)
+
+
+def test_delete_item_not_in_checklist_deletes_nothing(fake):
+    created = _make_checklist()
+    missing = "eeeeeeee-1111-2222-3333-444444444444"
+    out = json.loads(server.delete_checklist_item(created["checklist_id"], missing, task_id=TASK))
+    assert "nothing deleted" in out["error"]
+    assert not any(c[0] == "DELETE" for c in fake.calls)
+
+
+def test_delete_checklist_right_task_verified(fake):
+    created = _make_checklist()
+    out = json.loads(server.delete_checklist(created["checklist_id"], task_id=TASK))
+    assert out["verified"] is True and fake.checklists == []
