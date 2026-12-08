@@ -13,12 +13,27 @@ use the official one for everyday work, and this one for the gaps.
 |---|---|
 | `get_sprint_points(task_id)` | Reads a task's Sprint Points and status. Read-only. |
 | `set_sprint_points(task_id, points)` | Sets Sprint Points, then reads the task back and returns `verified: true/false`. |
+| `get_checklists(task_id)` | Lists a task's checklists with their items and resolved state. Read-only. |
+| `create_checklist(task_id, name, items=[])` | Creates a checklist, adds the items in order, reads the task back and returns `checklist_id`, `item_ids` and `verified`. |
+| `update_checklist_item(checklist_id, item_id, resolved=None, name=None, task_id=None)` | Resolves, unresolves or renames an item and returns `verified`. |
+| `delete_checklist_item(checklist_id, item_id, task_id=None)` | Deletes one item. |
+| `delete_checklist(checklist_id, task_id=None)` | Deletes a checklist and all its items. |
 
 Sprint Points is ClickUp's native points estimate (`PUT /api/v2/task/{id}` with `{"points": n}`).
 It is not a custom field, so the official server's custom-field tools cannot set it.
 
 `task_id` accepts a custom id (`ABC-123`) or a short id (`86abc1xyz`). `points` accepts 0.5 to 40
 in whole or half steps.
+
+### Checklists
+
+The official server has no checklist tools. These use `POST /task/{id}/checklist`,
+`POST|PUT|DELETE /checklist/{id}/checklist_item[/{item_id}]` and `DELETE /checklist/{id}`, and read
+checklists from the task itself (`task.checklists[].items[]`).
+
+Checklist and item endpoints do not take a task id, so pass the optional `task_id` to the update and
+delete tools to verify by reading the task back. Without it, `update_checklist_item` checks the
+checklist ClickUp returns from the update, and the delete tools return `verified: null`.
 
 ## Requirements
 
@@ -72,9 +87,11 @@ claude mcp add clickup-mcp-plus \
 
 - The token is read from the environment or the dotenv file only. It is never printed, logged,
   or returned in tool output.
-- `set_sprint_points` writes to ClickUp. Configure your client to ask before running it. In
-  OpenCode, for example: `{ "action": "clickup-mcp-plus_set_sprint_points", "effect": "ask" }`.
-- Every write is followed by a read-back, so a silent failure shows up as `verified: false`.
+- `set_sprint_points`, `create_checklist` and `update_checklist_item` write to ClickUp, and
+  `delete_checklist_item` and `delete_checklist` delete data. Configure your client to ask before
+  running them. In OpenCode, for example: `{ "action": "clickup-mcp-plus_set_sprint_points", "effect": "ask" }`.
+- Every write is followed by a read-back, so a silent failure shows up as `verified: false`
+  (for the checklist deletes, when `task_id` is passed).
 
 ## Development
 
