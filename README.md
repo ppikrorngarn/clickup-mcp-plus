@@ -76,10 +76,25 @@ claude mcp add clickup-mcp-plus \
   OpenCode, for example: `{ "action": "clickup-mcp-plus_set_sprint_points", "effect": "ask" }`.
 - Every write is followed by a read-back, so a silent failure shows up as `verified: false`.
 
+## Development
+
+The tests run offline: the ClickUp API is replaced by a fake, so no token or network is needed.
+
+```bash
+uv run --no-project --with pytest --with "mcp>=1.9,<2" --with requests pytest -q tests/
+```
+
+`tests/conftest.py` provides a `fake_api` fixture. Register a response per request and the test
+gets back every call the tool made:
+
+```python
+fake_api.on("GET", "/task/86abc1xyz", (200, {"id": "86abc1xyz", "points": 3}))
+```
+
 ## Adding a tool
 
 Each tool is a small `@mcp.tool()` function in `server.py` that calls `_api()`. Tools that write
-should read the result back and report whether it landed.
+should read the result back and report whether it landed. Add offline tests for it in `tests/`.
 
 ## License
 
