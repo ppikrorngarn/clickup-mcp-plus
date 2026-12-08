@@ -332,15 +332,34 @@ def update_checklist_item(checklist_id: str, item_id: str, resolved: bool | None
     )
 
 
+def _not_on_task(task_id: str, checklist_id: str, item_id: str | None = None) -> str:
+    """Before a delete: confirm the checklist (and item) are on task_id. Returns an error JSON
+    string, or "" when they are. Stops a wrong task_id from reading back as "deleted"."""
+    read_err, read_data = _read_task(task_id)
+    if read_err:
+        return read_err
+    checklist = _find_checklist(_checklists_of(read_data), checklist_id)
+    if checklist is None:
+        return json.dumps({"error": f"checklist {checklist_id} is not on task {task_id}; nothing deleted"})
+    if item_id and item_id not in [i["id"] for i in checklist.get("items", [])]:
+        return json.dumps({"error": f"item {item_id} is not in checklist {checklist_id}; nothing deleted"})
+    return ""
+
+
 @mcp.tool()
 def delete_checklist_item(checklist_id: str, item_id: str, task_id: str | None = None) -> str:
-    """Delete one checklist item. Pass task_id (custom or short id) to verify it is gone by
-    reading the task back; without it, verified is null. This deletes data in ClickUp."""
+    """Delete one checklist item. Pass task_id (custom or short id) to check the item is on that
+    task first and to verify it is gone afterwards; without it, verified is null.
+    This deletes data in ClickUp."""
     try:
         cid = _checklist_ref(checklist_id, "checklist_id")
         iid = _checklist_ref(item_id, "item_id")
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
+    if task_id:
+        mismatch = _not_on_task(task_id, cid, iid)
+        if mismatch:
+            return mismatch
     status, data = _api("DELETE", f"/checklist/{cid}/checklist_item/{iid}")
     if status != 200 or data.get("err"):
         return _err(status, data)
@@ -357,12 +376,17 @@ def delete_checklist_item(checklist_id: str, item_id: str, task_id: str | None =
 
 @mcp.tool()
 def delete_checklist(checklist_id: str, task_id: str | None = None) -> str:
-    """Delete a whole checklist and its items. Pass task_id (custom or short id) to verify it is
-    gone by reading the task back; without it, verified is null. This deletes data in ClickUp."""
+    """Delete a whole checklist and its items. Pass task_id (custom or short id) to check the
+    checklist is on that task first and to verify it is gone afterwards; without it, verified is
+    null. This deletes data in ClickUp."""
     try:
         cid = _checklist_ref(checklist_id, "checklist_id")
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
+    if task_id:
+        mismatch = _not_on_task(task_id, cid)
+        if mismatch:
+            return mismatch
     status, data = _api("DELETE", f"/checklist/{cid}")
     if status != 200 or data.get("err"):
         return _err(status, data)
