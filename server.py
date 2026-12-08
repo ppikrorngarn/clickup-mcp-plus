@@ -663,5 +663,47 @@ def find_member(query: str, limit: int = 5) -> str:
                       ensure_ascii=False)
 
 
+# --- Custom fields ---------------------------------------------------------
+
+FIELD_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+
+
+def _option_name(field: dict, value) -> str | None:
+    """drop_down values come back as the option orderindex (sometimes the option id)."""
+    for opt in field.get("type_config", {}).get("options", []) or []:
+        if value == opt.get("id") or (isinstance(value, int) and not isinstance(value, bool)
+                                      and value == opt.get("orderindex")):
+            return opt.get("name")
+    return None
+
+
+def _has_value(value) -> bool:
+    return value not in (None, "", [], {})
+
+
+@mcp.tool()
+def get_custom_fields(task_id: str) -> str:
+    """List a task's custom fields without writing: id, name, type and current value.
+    drop_down fields also list their option names and the name of the selected option.
+    Use it to find the field_id for clear_custom_field. Custom id or short id."""
+    read_err, read_data = _read_task(task_id)
+    if read_err:
+        return read_err
+    fields = []
+    for field in read_data.get("custom_fields", []) or []:
+        value = field.get("value")
+        item = {"id": field.get("id"), "name": field.get("name"), "type": field.get("type"),
+                "value": value, "has_value": _has_value(value)}
+        if field.get("type") == "drop_down":
+            item["options"] = [opt.get("name") for opt in
+                               field.get("type_config", {}).get("options", []) or []]
+            item["selected"] = _option_name(field, value) if _has_value(value) else None
+        fields.append(item)
+    return json.dumps(
+        {"task": read_data.get("custom_id") or read_data.get("id"), "custom_fields": fields},
+        ensure_ascii=False,
+    )
+
+
 if __name__ == "__main__":
     mcp.run()
