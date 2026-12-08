@@ -18,6 +18,7 @@ use the official one for everyday work, and this one for the gaps.
 | `update_checklist_item(checklist_id, item_id, resolved=None, name=None, task_id=None)` | Resolves, unresolves or renames an item and returns `verified`. |
 | `delete_checklist_item(checklist_id, item_id, task_id=None)` | Deletes one item. |
 | `delete_checklist(checklist_id, task_id=None)` | Deletes a checklist and all its items. |
+| `find_member(query, limit=5)` | Finds workspace members by name, nickname, email or initials. Read-only. |
 
 Sprint Points is ClickUp's native points estimate (`PUT /api/v2/task/{id}` with `{"points": n}`).
 It is not a custom field, so the official server's custom-field tools cannot set it.
@@ -36,6 +37,16 @@ delete tools. With it, they first check the checklist (and item) are on that tas
 nothing if they are not, then verify by reading the task back. Without it, `update_checklist_item`
 checks the checklist ClickUp returns from the update, and the delete tools return `verified: null`.
 
+### Member lookup
+
+`find_member` finds people by the name others actually use. A member whose ClickUp username is a
+full name ("Kittipong Wongsakul") is found by a short name or nickname ("Kitti", or "KP" when the email is
+`kp@...`) as long as it matches the username, a name token, the email local part or the initials. Matching is
+case- and accent-insensitive, and results are ranked exact > prefix > token prefix > initials >
+substring. Each result has `id`, `username`, `email`, `initials` and `match` (the tier and the
+field that matched). The member list comes from `GET /api/v2/team` for the configured workspace
+and is cached in-process for 5 minutes.
+
 ## Requirements
 
 - [uv](https://docs.astral.sh/uv/). The server is a single-file script with inline dependencies,
@@ -48,7 +59,7 @@ checks the checklist ClickUp returns from the update, and the delete tools retur
 |---|---|---|
 | `CLICKUP_API_TOKEN` | yes, unless `CLICKUP_ENV_FILE` is set | Your personal API token (`pk_...`). |
 | `CLICKUP_ENV_FILE` | no | Path to a dotenv file that defines `CLICKUP_API_TOKEN`, so the token stays out of client config. |
-| `CLICKUP_TEAM_ID` | no | Workspace id, used for custom task ids. If unset, the server uses the token's workspace when it has exactly one. |
+| `CLICKUP_TEAM_ID` | no | Workspace id, used for custom task ids and `find_member`. If unset, the server uses the token's workspace when it has exactly one. |
 
 ### Claude Code
 
