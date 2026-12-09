@@ -256,13 +256,14 @@ def test_network_error_is_reported_per_item(fake, monkeypatch):
 
     def flaky(method, path, params=None, body=None):
         if path.endswith("ABC-1") and method == "PUT":
-            raise server.requests.ConnectionError("connection reset")
+            return 0, {"error": "network", "detail": "ConnectionError: connection reset"}
         return real(method, path, params, body)
 
     monkeypatch.setattr(server, "_api", flaky)
     out = run([{"task_id": "ABC-1", "points": 3}, {"task_id": "ABC-2", "points": 5}])
     first, second = out["results"]
-    assert first["error"] == {"error": "network", "detail": "connection reset", "stage": "write"}
+    assert first["error"] == {"error": "network", "status": 0, "stage": "write",
+                              "detail": "ConnectionError: connection reset"}
     assert second["verified"] is True
     assert out["summary"] == {"ok": False, "verified_count": 1, "failed_count": 1}
 
@@ -284,7 +285,7 @@ def test_network_error_in_workspace_lookup_is_reported(fake, monkeypatch):
 
     def offline_team(method, path, params=None, body=None):
         if path == "/team":
-            raise server.requests.ConnectionError("connection reset")
+            return 0, {"error": "network", "detail": "ConnectionError: connection reset"}
         return real(method, path, params, body)
 
     monkeypatch.setattr(server, "_api", offline_team)
@@ -292,6 +293,33 @@ def test_network_error_in_workspace_lookup_is_reported(fake, monkeypatch):
                {"task_id": "ABC-2", "points": 5}])
     first, second, third = out["results"]
     assert first["verified"] is True
-    assert second["error"] == {"error": "workspace_lookup", "detail": "connection reset",
-                               "stage": "lookup"}
+    assert second["error"] == {"error": "workspace_lookup", "stage": "lookup",
+                               "detail": "ConnectionError: connection reset"}
     assert third["error"]["error"] == "not_attempted"
+
+
+def test_short_ids_still_run_after_a_failed_workspace_lookup(fake, monkeypatch):
+    monkeypatch.setattr(server, "_team_id_cache", None)
+    real = fake.__call__
+
+    def no_team(method, path, params=None, body=None):
+        if path == "/team":
+            return 401, {"err": "Token invalid"}
+        return real(method, path, params, body)
+
+    monkeypatch.setattr(server, "_api", no_team)
+    out = run([{"task_id": "ABC-1", "points": 3}, {"task_id": "86abc1xyz", "points": 2},
+               {"task_id": "ABC-2", "points": 5}])
+    first, second, third = out["results"]
+    assert first["error"]["stage"] == "lookup"
+    assert second["verified"] is True
+    assert third["error"] == {"error": "not_attempted", "stage": "skipped",
+                              "detail": "workspace lookup failed"}
+
+
+def test_short_ids_are_compared_exactly_custom_ids_without_case(fake):
+    out = run([{"task_id": "86abc1xyz", "points": 1}, {"task_id": "86ABC1XYZ", "points": 2}])
+    assert "errors" not in out
+    assert [c[1] for c in fake.calls if c[0] == "PUT"] == ["/task/86abc1xyz", "/task/86ABC1XYZ"]
+    out = run([{"task_id": "abc-1", "points": 1}, {"task_id": "ABC-1", "points": 2}])
+    assert out["errors"][0]["error"] == "duplicate task_id"

@@ -34,9 +34,10 @@ import sys
 import time
 import unicodedata
 import urllib.parse
-from typing import Any, Callable
+from typing import Annotated, Any, Callable
 
 import requests
+from pydantic import Field
 
 from mcp.server.fastmcp import FastMCP
 
@@ -108,11 +109,21 @@ def _api(method: str, path: str, params: dict[str, str] | None = None,
     if not token:
         return 0, {"error": "no_token",
                    "detail": "Set CLICKUP_API_TOKEN, or CLICKUP_ENV_FILE pointing to a file that defines it"}
-    resp = requests.request(
-        method, f"{API}{path}",
-        headers={"Authorization": token, "Content-Type": "application/json"},
-        params=params, json=body, timeout=30,
-    )
+    if not token.isascii() or any(ch.isspace() or not ch.isprintable() for ch in token):
+        return 0, {"error": "invalid_token",
+                   "detail": "CLICKUP_API_TOKEN must be printable ASCII with no spaces"}
+    try:
+        resp = requests.request(
+            method, f"{API}{path}",
+            headers={"Authorization": token, "Content-Type": "application/json"},
+            params=params, json=body, timeout=30,
+        )
+    except requests.RequestException as exc:
+        # Some requests errors quote header values; never let the token reach tool output.
+        detail = f"{type(exc).__name__}: {exc}"
+        for form in {token, repr(token)[1:-1]}:
+            detail = detail.replace(form, "[token]")
+        return 0, {"error": "network", "detail": detail}
     _last_headers.clear()
     _last_headers.update(resp.headers or {})
     try:
@@ -208,7 +219,7 @@ def _read_task(task_id: str) -> tuple[str, dict]:
 
 
 @toolset("points")
-def set_sprint_points(task_id: str, points: float) -> str:
+def set_sprint_points(task_id: str, points: Annotated[float, Field(strict=True)]) -> str:
     """Set Sprint Points (ClickUp's native points estimate) on a task, then read it back to verify.
     task_id: custom id (ABC-123) or short id. points: 0.5 to 40, in whole or half steps.
     This writes to ClickUp."""
@@ -229,7 +240,7 @@ def set_sprint_points(task_id: str, points: float) -> str:
     return json.dumps(
         {"ok": True, "task": read_data.get("custom_id") or read_data.get("id"),
          "points": current, "requested": points,
-         "status": read_data.get("status", {}).get("status", ""),
+         "status": (read_data.get("status") or {}).get("status", ""),
          "verified": current == float(points)},
         ensure_ascii=False,
     )
@@ -244,7 +255,7 @@ def get_sprint_points(task_id: str) -> str:
     return json.dumps(
         {"task": read_data.get("custom_id") or read_data.get("id"),
          "points": _points_of(read_data),
-         "status": read_data.get("status", {}).get("status", "")},
+         "status": (read_data.get("status") or {}).get("status", "")},
         ensure_ascii=False,
     )
 
@@ -264,6 +275,11 @@ def _rate_limit_wait() -> float:
     except (TypeError, ValueError):
         wait = RATE_LIMIT_MAX_WAIT
     return min(max(wait, 1.0), RATE_LIMIT_MAX_WAIT)
+
+
+def _dedup_key(tid: str) -> str:
+    """Custom ids are case-insensitive (abc-1 is ABC-1); short ids are sent exactly as given."""
+    return tid.upper() if CUSTOM_ID_RE.match(tid) else tid
 
 
 def _api_retry(method: str, path: str, params: dict[str, str] | None = None,
@@ -298,10 +314,10 @@ def set_sprint_points_bulk(items: list[dict[str, Any]]) -> str:
         problems = []
         if not (CUSTOM_ID_RE.match(tid) or SHORT_ID_RE.match(tid)):
             problems.append("task_id must be a custom id (ABC-123) or a short id (86abc1xyz)")
-        elif tid.upper() in seen:
+        elif _dedup_key(tid) in seen:
             problems.append("duplicate task_id")
         else:
-            seen.add(tid.upper())
+            seen.add(_dedup_key(tid))
         points_error = _points_error(item.get("points"))
         if points_error:
             problems.append(points_error)
@@ -313,14 +329,17 @@ def set_sprint_points_bulk(items: list[dict[str, Any]]) -> str:
 
     results: list[dict] = []
     stop_reason = None  # once set, the remaining items are reported as not attempted
+    lookup_failed = False  # once set, the remaining custom-id items are skipped
     last_start = None
     for item in items:
         task_id, points = item["task_id"].strip(), item["points"]
         result: dict[str, Any] = {"task": task_id, "requested": points, "points": None,
                                   "verified": False}
         results.append(result)
-        if stop_reason:
-            result["error"] = {"error": "not_attempted", "detail": stop_reason, "stage": "skipped"}
+        skip = stop_reason or (lookup_failed and CUSTOM_ID_RE.match(task_id))
+        if skip:
+            result["error"] = {"error": "not_attempted", "stage": "skipped",
+                               "detail": stop_reason or "workspace lookup failed"}
             continue
         if last_start is not None:
             pause = BULK_ITEM_INTERVAL - (time.monotonic() - last_start)
@@ -329,18 +348,14 @@ def set_sprint_points_bulk(items: list[dict[str, Any]]) -> str:
         last_start = time.monotonic()
         try:
             path, params = _task_path(task_id)
-        except (ValueError, requests.RequestException) as exc:
-            # Only a failed workspace lookup gets here (ids were validated), and it would fail
-            # the same way for every remaining custom id.
+        except ValueError as exc:
+            # Only a failed workspace lookup gets here (ids were validated). It would fail the
+            # same way for every remaining custom id, but short ids need no workspace.
             result["error"] = {"error": "workspace_lookup", "detail": str(exc), "stage": "lookup"}
-            stop_reason = "workspace lookup failed"
+            lookup_failed = True
             continue
         for stage, method, body in (("write", "PUT", {"points": points}), ("read_back", "GET", None)):
-            try:
-                status, data = _api_retry(method, path, params=params, body=body)
-            except requests.RequestException as exc:
-                result["error"] = {"error": "network", "detail": str(exc), "stage": stage}
-                break
+            status, data = _api_retry(method, path, params=params, body=body)
             if status != 200 or data.get("err"):
                 if status == 429:
                     stop_reason = "rate limit still reached"
@@ -367,9 +382,17 @@ def set_sprint_points_bulk(items: list[dict[str, Any]]) -> str:
 CHECKLIST_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 
 
+def _order(value) -> float:
+    """Sort key for orderindex: ClickUp sends numbers or numeric strings; anything else sorts last."""
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return math.inf
+
+
 def _checklist_ref(value: str, what: str) -> str:
     """Checklist and item ids are UUIDs; reject anything that could change the URL path."""
-    ref = (value or "").strip()
+    ref = (value or "").strip().lower()
     if not CHECKLIST_ID_RE.match(ref):
         raise ValueError(f"Unrecognised {what} '{value}'")
     return ref
@@ -379,7 +402,7 @@ def _checklists_of(task: dict) -> list[dict]:
     """Compact view of task.checklists[] with items[] and their resolved state."""
     out = []
     for cl in task.get("checklists") or []:
-        items = sorted(cl.get("items") or [], key=lambda i: float(i.get("orderindex") or 0))
+        items = sorted(cl.get("items") or [], key=lambda i: _order(i.get("orderindex")))
         out.append({
             "id": cl.get("id"),
             "name": cl.get("name"),
@@ -394,7 +417,7 @@ def _checklists_of(task: dict) -> list[dict]:
 
 
 def _find_checklist(checklists: list[dict], checklist_id: str) -> dict | None:
-    return next((c for c in checklists if c["id"] == checklist_id), None)
+    return next((c for c in checklists if str(c["id"]).lower() == checklist_id), None)
 
 
 @toolset("checklists")
@@ -427,21 +450,21 @@ def create_checklist(task_id: str, name: str, items: list[str] | None = None) ->
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
     status, data = _api("POST", f"{path}/checklist", params=params, body={"name": name})
-    checklist_id = (data.get("checklist") or {}).get("id")
+    checklist_id = str((data.get("checklist") or {}).get("id") or "").lower() or None
     if status != 200 or data.get("err") or not checklist_id:
         return _err(status, data)
 
     item_ids: list[str] = []
     for item in items:
-        before = {i.get("id") for i in (data.get("checklist") or {}).get("items") or []}
+        before = {str(i.get("id")).lower() for i in (data.get("checklist") or {}).get("items") or []}
         status, data = _api("POST", f"/checklist/{checklist_id}/checklist_item", body={"name": item})
         if status != 200 or data.get("err"):
             return json.dumps({"ok": False, "checklist_id": checklist_id, "item_ids": item_ids,
                                "failed_item": item, **json.loads(_err(status, data))},
                               ensure_ascii=False)
         added = [i for i in (data.get("checklist") or {}).get("items") or []
-                 if i.get("id") not in before and i.get("name") == item]
-        item_ids.append(added[-1]["id"] if added else None)
+                 if str(i.get("id")).lower() not in before and i.get("name") == item]
+        item_ids.append(str(added[-1]["id"]).lower() if added else None)
 
     read_err, read_data = _read_task(task_id)
     if read_err:
@@ -449,7 +472,7 @@ def create_checklist(task_id: str, name: str, items: list[str] | None = None) ->
                            "write_status": status, "read_back_error": json.loads(read_err)},
                           ensure_ascii=False)
     found = _find_checklist(_checklists_of(read_data), checklist_id)
-    found_items = {i["id"]: i["name"] for i in (found or {}).get("items", [])}
+    found_items = {str(i["id"]).lower(): i["name"] for i in (found or {}).get("items", [])}
     verified = (found is not None and found["name"] == name
                 and None not in item_ids
                 and all(found_items.get(iid) == nm for iid, nm in zip(item_ids, items)))
@@ -472,13 +495,14 @@ def _not_on_task(task_id: str, checklist_id: str, item_id: str | None = None,
     checklist = _find_checklist(_checklists_of(read_data), checklist_id)
     if checklist is None:
         return json.dumps({"error": f"checklist {checklist_id} is not on task {task_id}; nothing {action}"})
-    if item_id and item_id not in [i["id"] for i in checklist.get("items", [])]:
+    if item_id and item_id not in [str(i["id"]).lower() for i in checklist.get("items", [])]:
         return json.dumps({"error": f"item {item_id} is not in checklist {checklist_id}; nothing {action}"})
     return ""
 
 
 @toolset("checklists")
-def update_checklist_item(checklist_id: str, item_id: str, resolved: bool | None = None,
+def update_checklist_item(checklist_id: str, item_id: str,
+                          resolved: Annotated[bool | None, Field(strict=True)] = None,
                           name: str | None = None, task_id: str | None = None) -> str:
     """Resolve, unresolve or rename a checklist item, then verify the change.
     Pass task_id (custom or short id) to check the item is on that task first and to verify by
@@ -515,7 +539,7 @@ def update_checklist_item(checklist_id: str, item_id: str, resolved: bool | None
                                "read_back_error": json.loads(read_err)})
         checklist = _find_checklist(_checklists_of(read_data), cid)
         source = "task_read_back"
-    item = next((i for i in (checklist or {}).get("items", []) if i["id"] == iid), None)
+    item = next((i for i in (checklist or {}).get("items", []) if str(i["id"]).lower() == iid), None)
     verified = item is not None and all(item.get(k) == v for k, v in body.items())
     return json.dumps(
         {"ok": True, "checklist_id": cid, "item": item, "requested": body,
@@ -548,7 +572,7 @@ def delete_checklist_item(checklist_id: str, item_id: str, task_id: str | None =
         return json.dumps({"ok": True, "write_status": status,
                            "read_back_error": json.loads(read_err)})
     checklist = _find_checklist(_checklists_of(read_data), cid)
-    remaining = [i["id"] for i in (checklist or {}).get("items", [])]
+    remaining = [str(i["id"]).lower() for i in (checklist or {}).get("items", [])]
     return json.dumps({"ok": True, "checklist_id": cid, "item_id": iid,
                        "verified": iid not in remaining})
 
@@ -670,7 +694,7 @@ def _match_member(query: str, member: dict) -> tuple[str, str] | None:
 
 
 @toolset("members")
-def find_member(query: str, limit: int = 5) -> str:
+def find_member(query: str, limit: Annotated[int, Field(strict=True)] = 5) -> str:
     """Find workspace members by name, nickname, email or initials. Read-only.
     Matches the username, each name token, the email local part and initials, case- and
     accent-insensitively, so a short name or nickname finds a member whose username is the full
@@ -686,7 +710,7 @@ def find_member(query: str, limit: int = 5) -> str:
         members = _workspace_members()
     except _ApiError as exc:
         return _err(exc.status, exc.data)
-    except (ValueError, requests.RequestException) as exc:
+    except ValueError as exc:
         return json.dumps({"error": str(exc)})
     scored = []
     for member in members:
