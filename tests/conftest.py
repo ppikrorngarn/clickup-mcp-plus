@@ -46,6 +46,7 @@ def clean_env(monkeypatch):
     monkeypatch.setattr(server, "_team_id_cache", None)
     monkeypatch.setattr(server, "_last_headers", {})
     monkeypatch.setattr(server, "_member_cache", {})
+    monkeypatch.setattr(server, "_user_tz_cache", None)
 
 
 @pytest.fixture
