@@ -12,10 +12,10 @@ use the official one for everyday work, and this one for the gaps.
 | Tool | What it does |
 |---|---|
 | `get_sprint_points(task_id)` | Reads a task's Sprint Points and status. Read-only. |
-| `set_sprint_points(task_id, points)` | Sets Sprint Points, then reads the task back and returns `verified: true/false`. |
+| `set_sprint_points(task_id, points)` | Sets Sprint Points, then reads the task back and returns `verified`. |
 | `set_sprint_points_bulk(items)` | Sets Sprint Points on up to 20 tasks in one call, reading each back. |
 | `get_checklists(task_id)` | Lists a task's checklists with their items and resolved state. Read-only. |
-| `create_checklist(task_id, name, items=[])` | Creates a checklist, adds the items in order, reads the task back and returns `checklist_id`, `item_ids` and `verified`. |
+| `create_checklist(task_id, name, items=None)` | Creates a checklist, adds the items in order, reads the task back and returns `checklist_id`, `item_ids` and `verified`. |
 | `update_checklist_item(checklist_id, item_id, resolved=None, name=None, task_id=None)` | Resolves, unresolves or renames an item and returns `verified`. |
 | `delete_checklist_item(checklist_id, item_id, task_id=None)` | Deletes one item. |
 | `delete_checklist(checklist_id, task_id=None)` | Deletes a checklist and all its items. |
@@ -26,8 +26,8 @@ use the official one for everyday work, and this one for the gaps.
 Sprint Points is ClickUp's native points estimate (`PUT /api/v2/task/{id}` with `{"points": n}`).
 It is not a custom field, so the official server's custom-field tools cannot set it.
 
-`task_id` accepts a custom id (`ABC-123`) or a short id (`86abc1xyz`). `points` accepts 0.5 to 40
-in whole or half steps.
+`task_id` accepts a custom id (`ABC-123`) or a short id (`86abc1xyz`). `points` must be a JSON
+number from 0.5 to 40 in whole or half steps; `true` or `"3"` is refused, not converted.
 
 ### Bulk estimation
 
@@ -50,7 +50,7 @@ estimation pass over a sprint:
 - Each task is read back. The result lists `{task, requested, points, verified, error?}` per item
   and a `summary` of `{ok, verified_count, failed_count}`. A per-item `error` is an object with
   `error`, `stage` (`write`, `read_back`, `lookup` or `skipped`) and usually `detail`; `status` is
-  there only when ClickUp answered the request.
+  the HTTP status when ClickUp answered, `0` for a network failure, and absent for skipped items.
 
 ### Checklists
 
@@ -163,7 +163,13 @@ claude mcp add clickup-mcp-plus \
   the other write tools.
 - Writes are verified, so a silent failure shows up as `verified: false`: by reading the task
   back, or for checklist updates and deletes without `task_id`, from the update response (updates)
-  or not at all (deletes return `verified: null`).
+  or not at all (deletes return `verified: null`). When the write succeeds but the read-back
+  fails, the result has `ok: true` and a `read_back_error` instead of `verified`.
+- Errors come back as JSON, never as a crash: API errors as `{error, status, detail}`, and network
+  failures (timeouts, dropped connections) as `{"error": "network", "status": 0, "detail": ...}`.
+  Arguments of the wrong type (for example `points: true`) are refused by the MCP layer before the
+  tool runs, as a tool error. If `create_checklist` fails while adding items, it returns
+  `ok: false` with the `checklist_id`, the `item_ids` that landed and the `failed_item`.
 
 ## Development
 

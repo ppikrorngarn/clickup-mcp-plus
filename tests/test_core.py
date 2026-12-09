@@ -95,6 +95,46 @@ def test_api_non_json_body(monkeypatch):
     assert status == 502 and data["error"] == "invalid_json" and "Bad gateway" in data["body"]
 
 
+def test_api_network_error_is_returned_not_raised(monkeypatch):
+    def request(*a, **k):
+        raise server.requests.ConnectionError("connection reset")
+
+    monkeypatch.setenv("CLICKUP_API_TOKEN", "pk_secret")
+    monkeypatch.setattr(server.requests, "request", request)
+    status, data = server._api("GET", "/team")
+    assert (status, data) == (0, {"error": "network", "detail": "ConnectionError: connection reset"})
+    assert "pk_secret" not in json.dumps(data)
+
+
+def test_api_timeout_is_returned_not_raised(monkeypatch):
+    def request(*a, **k):
+        raise server.requests.Timeout("read timed out")
+
+    monkeypatch.setenv("CLICKUP_API_TOKEN", "pk_test")
+    monkeypatch.setattr(server.requests, "request", request)
+    assert server._api("GET", "/team")[1]["detail"] == "Timeout: read timed out"
+
+
+@pytest.mark.parametrize("token", ["pk_SECRET\nX", "pk_SECRET X", "pk_SE\tCRET", "pk_\u4e2dSECRET"])
+def test_malformed_token_is_refused_without_echoing_it(monkeypatch, token):
+    monkeypatch.setenv("CLICKUP_API_TOKEN", token)
+    monkeypatch.setattr(server.requests, "request",
+                        lambda *a, **k: pytest.fail("must not send a malformed token"))
+    status, data = server._api("GET", "/team")
+    assert status == 0 and data["error"] == "invalid_token"
+    assert "SECRET" not in json.dumps(data)
+
+
+def test_network_error_detail_never_contains_the_token(monkeypatch):
+    def request(*a, headers, **k):
+        raise server.requests.ConnectionError(f"bad header {headers['Authorization']!r}")
+
+    monkeypatch.setenv("CLICKUP_API_TOKEN", "pk_SECRET")
+    monkeypatch.setattr(server.requests, "request", request)
+    status, data = server._api("GET", "/team")
+    assert status == 0 and "pk_SECRET" not in data["detail"] and "[token]" in data["detail"]
+
+
 # --- _team_id -----------------------------------------------------------------------------
 
 def test_team_id_from_env_skips_lookup(monkeypatch, fake_api):
@@ -133,6 +173,10 @@ def test_custom_id_is_uppercased_with_team_params(monkeypatch):
 
 def test_short_id_needs_no_params():
     assert server._task_path("86abc1xyz") == ("/task/86abc1xyz", {})
+
+
+def test_short_id_is_sent_exactly_as_given():
+    assert server._task_path(" 86ABC1xyz ") == ("/task/86ABC1xyz", {})
 
 
 @pytest.mark.parametrize("bad", ["", "abc", "ABC-", "ABC-12x", "86abc/../x", "a" * 20])
