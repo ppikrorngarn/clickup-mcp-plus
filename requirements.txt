@@ -1,0 +1,4 @@
+# Mirrors the dependencies in server.py's script header, so GitHub's dependency graph and
+# Dependabot alerts see them. tests/test_requirements.py keeps the two lists equal.
+mcp>=1.22,<2
+requests>=2.31
