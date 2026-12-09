@@ -147,7 +147,7 @@ def test_unverified_read_back(fake, monkeypatch):
 def test_429_waits_for_reset_and_retries_once(fake, monkeypatch):
     fake.rate_limit_puts = 1
     monkeypatch.setattr(server.time, "time", lambda: 1000.0)
-    server._last_headers.update({"X-RateLimit-Reset": "1007"})
+    server._last_headers.update({"x-ratelimit-reset": "1007"})
     out = run([{"task_id": "ABC-1", "points": 3}])
     assert out["summary"]["ok"] is True
     assert [c[0] for c in fake.calls] == ["PUT", "PUT", "GET"]
@@ -229,7 +229,7 @@ def test_item_with_two_problems_gets_one_entry(fake):
 def test_rate_limit_wait_clamps(monkeypatch, reset, expected):
     monkeypatch.setattr(server.time, "time", lambda: 1000.0)
     if reset is not None:
-        server._last_headers["X-RateLimit-Reset"] = reset
+        server._last_headers["x-ratelimit-reset"] = reset
     assert server._rate_limit_wait() == expected
 
 
@@ -323,3 +323,19 @@ def test_short_ids_are_compared_exactly_custom_ids_without_case(fake):
     assert [c[1] for c in fake.calls if c[0] == "PUT"] == ["/task/86abc1xyz", "/task/86ABC1XYZ"]
     out = run([{"task_id": "abc-1", "points": 1}, {"task_id": "ABC-1", "points": 2}])
     assert out["errors"][0]["error"] == "duplicate task_id"
+
+
+@pytest.mark.parametrize("name", ["X-RateLimit-Reset", "x-ratelimit-reset", "X-RATELIMIT-RESET"])
+def test_rate_limit_header_is_read_in_any_case(monkeypatch, name):
+    class Resp:
+        status_code = 429
+        headers = {name: "1007"}
+
+        def json(self):
+            return {"err": "Rate limit reached"}
+
+    monkeypatch.setenv("CLICKUP_API_TOKEN", "pk_test")
+    monkeypatch.setattr(server.requests, "request", lambda *a, **k: Resp())
+    monkeypatch.setattr(server.time, "time", lambda: 1000.0)
+    server._api("PUT", "/task/86abc1xyz", body={"points": 1})
+    assert server._rate_limit_wait() == 7.0

@@ -12,7 +12,7 @@ use the official one for everyday work, and this one for the gaps.
 | Tool | What it does |
 |---|---|
 | `get_sprint_points(task_id)` | Reads a task's Sprint Points and status. Read-only. |
-| `set_sprint_points(task_id, points)` | Sets Sprint Points, then reads the task back and returns `verified`. |
+| `set_sprint_points(task_id, points)` | Sets Sprint Points, then reads the task back and returns `verified`. On a rate limit (429) it waits for the reset (at most 30 seconds) and retries once. |
 | `set_sprint_points_bulk(items)` | Sets Sprint Points on up to 20 tasks in one call, reading each back. |
 | `get_checklists(task_id)` | Lists a task's checklists with their items and resolved state. Read-only. |
 | `create_checklist(task_id, name, items=None)` | Creates a checklist, adds the items in order, reads the task back and returns `checklist_id`, `item_ids` and `verified`. |
@@ -98,7 +98,7 @@ read back and `verified` says whether the field is empty.
 | Variable | Required | Purpose |
 |---|---|---|
 | `CLICKUP_API_TOKEN` | yes, unless `CLICKUP_ENV_FILE` is set | Your personal API token (`pk_...`). |
-| `CLICKUP_ENV_FILE` | no | Path to a dotenv file that defines `CLICKUP_API_TOKEN`, so the token stays out of client config. |
+| `CLICKUP_ENV_FILE` | no | Path to a dotenv file that defines `CLICKUP_API_TOKEN`, so the token stays out of client config. `export`, quotes, a trailing `# comment` and a UTF-8 BOM are all accepted. |
 | `CLICKUP_TEAM_ID` | no | Workspace id, used for custom task ids and `find_member`. If unset, the server uses the token's workspace when it has exactly one. |
 | `CLICKUP_TOOLSETS` | no | Comma-separated toolsets to register (for example `points,members`), or `all`. Default: `all`. See [Toolsets](#toolsets). |
 
@@ -165,7 +165,7 @@ claude mcp add clickup-mcp-plus \
   back, or for checklist updates and deletes without `task_id`, from the update response (updates)
   or not at all (deletes return `verified: null`). When the write succeeds but the read-back
   fails, the result has `ok: true` and a `read_back_error` instead of `verified`.
-- Errors come back as JSON, never as a crash: API errors as `{error, status, detail}`, and network
+- Errors come back as JSON, never as a crash: API errors as `{error, status, detail}` (`error` is ClickUp's `ECODE`, such as `ITEM_015`, when the response has one, otherwise `unknown`), and network
   failures (timeouts, dropped connections) as `{"error": "network", "status": 0, "detail": ...}`.
   Arguments of the wrong type (for example `points: true`) are refused by the MCP layer before the
   tool runs, as a tool error. If `create_checklist` fails while adding items, it returns
