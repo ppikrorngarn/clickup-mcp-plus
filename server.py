@@ -1255,13 +1255,13 @@ def _member_names() -> dict[int, str]:
 @toolset("comments")
 def create_task_comment(task_id: str, text: str,
                         notify_all: Annotated[bool, Field(strict=True)] = False) -> str:
-    """Post a comment on a task, with @mentions stored the way the ClickUp app stores them, then
-    read the comments back to verify each mention resolved to its user. Put <@user_id> where a mention goes, for example
-    "Ready for QA, <@1234567> please check"; find_member gives the user ids, and each must be a
-    workspace member, or nothing is posted. Plain text only
-    (no markdown), and any other "<@...>" text is refused. notify_all: ClickUp's flag to also
-    notify you, the comment's author. task_id: custom id (ABC-123) or short id.
-    This posts to ClickUp as you."""
+    """Post a comment on a task with @mentions that notify the people mentioned, then read the
+    comments back to verify each mention resolved to its user. Put <@user_id> where a mention
+    goes, for example "Ready for QA, <@1234567> please check"; find_member gives the user ids,
+    and each must be a workspace member, or nothing is posted. Plain text only (no markdown),
+    and any other "<@...>" text is refused. notify_all: ClickUp's flag to also notify you, the
+    comment's author. task_id: custom id (ABC-123) or short id.
+    This posts to ClickUp as you and notifies the people it mentions."""
     if not isinstance(text, str) or not text.strip():
         return json.dumps({"error": "text must be a non-empty string"})
     if len(text) > COMMENT_MAX_CHARS:
