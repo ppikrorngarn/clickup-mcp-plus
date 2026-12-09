@@ -16,6 +16,7 @@ GROUPS = {
     "members": {"find_member"},
     "fields": {"get_custom_fields", "clear_custom_field"},
     "lists": {"get_task_lists"},
+    "attachments": {"upload_attachment"},
 }
 
 
@@ -93,6 +94,7 @@ def test_tools_register_in_source_order(monkeypatch):
         "get_checklists", "create_checklist", "update_checklist_item", "delete_checklist_item",
         "delete_checklist", "find_member", "get_custom_fields", "clear_custom_field",
         "get_task_lists",
+        "upload_attachment",
     ]
 
 
