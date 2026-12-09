@@ -217,6 +217,10 @@ claude mcp add clickup-mcp-plus \
 
 The tests run offline: the ClickUp API is replaced by a fake, so no token or network is needed.
 
+The dependencies live in the script header at the top of `server.py`, which `uv run --script`
+reads. `requirements.txt` repeats them only so GitHub's dependency graph and Dependabot alerts
+can see them; `tests/test_requirements.py` fails if the two lists differ.
+
 ```bash
 uv run --no-project --with pytest --with "mcp>=1.22,<2" --with requests pytest -q tests/
 ```
