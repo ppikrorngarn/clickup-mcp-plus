@@ -93,11 +93,13 @@ def _token() -> str | None:
     if not env_file:
         return None
     try:
-        with open(os.path.expanduser(env_file), encoding="utf-8") as fh:
+        with open(os.path.expanduser(env_file), encoding="utf-8-sig") as fh:
             for line in fh:
-                match = re.match(r"^\s*(?:export\s+)?CLICKUP_API_TOKEN\s*=\s*(.+?)\s*$", line)
-                if match:
-                    return match.group(1).strip("\"'")
+                match = re.match(r"""^\s*(?:export\s+)?CLICKUP_API_TOKEN\s*=\s*"""
+                                 r"""(?:"([^"]*)"|'([^']*)'|([^\s#"'][^\s#]*))\s*(?:#.*)?$""", line)
+                value = next((g for g in match.groups() if g), None) if match else None
+                if value:
+                    return value
     except OSError:
         pass
     return None
@@ -125,7 +127,7 @@ def _api(method: str, path: str, params: dict[str, str] | None = None,
             detail = detail.replace(form, "[token]")
         return 0, {"error": "network", "detail": detail}
     _last_headers.clear()
-    _last_headers.update(resp.headers or {})
+    _last_headers.update({str(k).lower(): v for k, v in dict(resp.headers or {}).items()})
     try:
         return resp.status_code, resp.json()
     except ValueError:
@@ -202,7 +204,7 @@ def _points_error(points) -> str | None:
 
 def _err(status: int, data: dict) -> str:
     detail = data.get("detail") or data.get("err")
-    return json.dumps({"error": data.get("error", "unknown"), "status": status,
+    return json.dumps({"error": data.get("error") or data.get("ECODE") or "unknown", "status": status,
                        **({"detail": detail} if detail else {})})
 
 
@@ -222,6 +224,7 @@ def _read_task(task_id: str) -> tuple[str, dict]:
 def set_sprint_points(task_id: str, points: Annotated[float, Field(strict=True)]) -> str:
     """Set Sprint Points (ClickUp's native points estimate) on a task, then read it back to verify.
     task_id: custom id (ABC-123) or short id. points: 0.5 to 40, in whole or half steps.
+    On a rate limit (429) it waits for the reset (at most 30 seconds) and retries once.
     This writes to ClickUp."""
     points_error = _points_error(points)
     if points_error:
@@ -230,7 +233,7 @@ def set_sprint_points(task_id: str, points: Annotated[float, Field(strict=True)]
         path, params = _task_path(task_id)
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
-    status, data = _api("PUT", path, params=params, body={"points": points})
+    status, data = _api_retry("PUT", path, params=params, body={"points": points})
     if status != 200 or data.get("err"):
         return _err(status, data)
     read_err, read_data = _read_task(task_id)
@@ -269,7 +272,7 @@ RATE_LIMIT_MAX_WAIT = 30.0
 
 def _rate_limit_wait() -> float:
     """Seconds until X-RateLimit-Reset (a unix timestamp) from the last response."""
-    reset = _last_headers.get("X-RateLimit-Reset") or _last_headers.get("x-ratelimit-reset")
+    reset = _last_headers.get("x-ratelimit-reset")
     try:
         wait = float(reset) - time.time()
     except (TypeError, ValueError):

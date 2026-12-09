@@ -27,10 +27,20 @@ def test_env_token_wins_over_env_file(monkeypatch, tmp_path):
     "export CLICKUP_API_TOKEN=pk_file",
     'CLICKUP_API_TOKEN="pk_file"',
     "  CLICKUP_API_TOKEN = 'pk_file'  ",
+    "CLICKUP_API_TOKEN=pk_file # personal token",
+    'CLICKUP_API_TOKEN="pk_file"  # quoted, then a comment',
+    "CLICKUP_API_TOKEN=pk_file#comment",
 ])
 def test_token_from_env_file(monkeypatch, tmp_path, line):
     env_file = tmp_path / ".env"
     env_file.write_text(f"OTHER=1\n{line}\n")
+    monkeypatch.setenv("CLICKUP_ENV_FILE", str(env_file))
+    assert server._token() == "pk_file"
+
+
+def test_env_file_saved_with_a_bom(monkeypatch, tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("CLICKUP_API_TOKEN=pk_file\n", encoding="utf-8-sig")
     monkeypatch.setenv("CLICKUP_ENV_FILE", str(env_file))
     assert server._token() == "pk_file"
 
@@ -222,9 +232,26 @@ def test_err_includes_detail_only_when_present():
     assert json.loads(server._err(404, {"err": "Task not found"})) == {
         "error": "unknown", "status": 404, "detail": "Task not found"}
     assert json.loads(server._err(500, {})) == {"error": "unknown", "status": 500}
+    assert json.loads(server._err(404, {"err": "Task not found", "ECODE": "ITEM_015"})) == {
+        "error": "ITEM_015", "status": 404, "detail": "Task not found"}
 
 
 def test_both_tools_are_registered():
     import asyncio
     names = {tool.name for tool in asyncio.run(server.mcp.list_tools())}
     assert {"get_sprint_points", "set_sprint_points", "set_sprint_points_bulk"} <= names
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("CLICKUP_API_TOKEN=\nCLICKUP_API_TOKEN=pk_real\n", "pk_real"),
+    ("CLICKUP_API_TOKEN= # old\nCLICKUP_API_TOKEN=pk_real\n", "pk_real"),
+    ("CLICKUP_API_TOKEN=\"pk_file'\n", None),
+    ("CLICKUP_API_TOKEN='pk_file\n", None),
+    ("# CLICKUP_API_TOKEN=pk_old\nCLICKUP_API_TOKEN=pk_new\n", "pk_new"),
+    ("CLICKUP_API_TOKEN=pk_file\r\n", "pk_file"),
+])
+def test_env_file_edge_cases(monkeypatch, tmp_path, text, expected):
+    env_file = tmp_path / ".env"
+    env_file.write_bytes(text.encode())
+    monkeypatch.setenv("CLICKUP_ENV_FILE", str(env_file))
+    assert server._token() == expected

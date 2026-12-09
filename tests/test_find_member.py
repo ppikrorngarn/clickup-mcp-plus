@@ -142,7 +142,7 @@ def test_api_error_is_reported(monkeypatch):
     monkeypatch.setenv("CLICKUP_TEAM_ID", TEAM_ID)
     monkeypatch.setattr(server, "_team_id_cache", None)
     out = json.loads(server.find_member("jo"))
-    assert out == {"error": "unknown", "status": 401, "detail": "Token invalid"}
+    assert out == {"error": "OAUTH_025", "status": 401, "detail": "Token invalid"}
 
 
 def test_unknown_workspace_is_reported(members_api, monkeypatch):

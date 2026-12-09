@@ -34,13 +34,13 @@ def test_get_prefers_custom_id(monkeypatch, fake_api):
 def test_get_api_error(fake_api):
     fake_api.on("GET", PATH, (401, {"err": "Token invalid", "ECODE": "OAUTH_025"}))
     assert json.loads(server.get_sprint_points(TASK)) == {
-        "error": "unknown", "status": 401, "detail": "Token invalid"}
+        "error": "OAUTH_025", "status": 401, "detail": "Token invalid"}
 
 
 def test_get_200_with_err_body_is_an_error(fake_api):
     fake_api.on("GET", PATH, (200, {"err": "Team not authorized", "ECODE": "OAUTH_027"}))
     assert json.loads(server.get_sprint_points(TASK)) == {
-        "error": "unknown", "status": 200, "detail": "Team not authorized"}
+        "error": "OAUTH_027", "status": 200, "detail": "Team not authorized"}
 
 
 def test_tools_without_a_token_say_so():
@@ -117,3 +117,21 @@ def test_set_rejects_bad_points_without_writing(fake_api, points):
 def test_set_rejects_bad_task_id_without_writing(fake_api):
     assert "Unrecognised task id" in json.loads(server.set_sprint_points("bad id", 3))["error"]
     assert fake_api.calls == []
+
+
+def test_set_retries_once_after_a_rate_limit(fake_api, monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(server.time, "sleep", sleeps.append)
+    puts = iter([(429, {"err": "Rate limit reached", "ECODE": "APP_002"}), (200, {})])
+    fake_api.on("PUT", PATH, lambda params, body: next(puts))
+    fake_api.on("GET", PATH, (200, {"id": "86abc1xyz", "points": 3, "status": {"status": "open"}}))
+    out = json.loads(server.set_sprint_points("86abc1xyz", 3))
+    assert out["verified"] is True and len(sleeps) == 1
+
+
+def test_set_reports_a_second_rate_limit(fake_api, monkeypatch):
+    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    fake_api.on("PUT", PATH, (429, {"err": "Rate limit reached", "ECODE": "APP_002"}))
+    out = json.loads(server.set_sprint_points("86abc1xyz", 3))
+    assert out == {"error": "APP_002", "status": 429, "detail": "Rate limit reached"}
+    assert [c[0] for c in fake_api.calls] == ["PUT", "PUT"]
