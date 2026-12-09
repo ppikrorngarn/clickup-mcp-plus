@@ -22,6 +22,7 @@ use the official one for everyday work, and this one for the gaps.
 | `find_member(query, limit=5)` | Finds workspace members by name, nickname, email or initials. Read-only. |
 | `get_custom_fields(task_id)` | Lists a task's custom fields: id, name, type and current value, plus options (`{id, name}`) and the selected option for dropdowns. Read-only. |
 | `clear_custom_field(task_id, field_id)` | Removes a custom field's value after checking the field is on the task, returns the previous value, then reads the task back and returns `verified`. |
+| `get_task_lists(task_id)` | Shows every list a task is on: its home list and the other lists it was added to (for example a sprint list). Read-only. |
 
 Sprint Points is ClickUp's native points estimate (`PUT /api/v2/task/{id}` with `{"points": n}`).
 It is not a custom field, so the official server's custom-field tools cannot set it.
@@ -113,6 +114,7 @@ A client that does not need a group then does not pay for its tool descriptions 
 | `checklists` | `get_checklists`, `create_checklist`, `update_checklist_item`, `delete_checklist_item`, `delete_checklist` |
 | `members` | `find_member` |
 | `fields` | `get_custom_fields`, `clear_custom_field` |
+| `lists` | `get_task_lists` |
 
 Set `CLICKUP_TOOLSETS=points` to load just that group, `points,members` for two, or `all` (the
 default when unset) for everything. Names are case-insensitive. Unknown names are ignored with a
