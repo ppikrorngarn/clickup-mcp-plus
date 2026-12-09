@@ -86,7 +86,7 @@ def test_clear_custom_field_reads_first_then_deletes_and_verifies(scripted_api):
                      ("DELETE", f"/task/ABC-123/field/{FIELD}", params, None),
                      ("GET", "/task/ABC-123", params, None)]
     assert out == {"ok": True, "task": "ABC-123", "field_id": FIELD, "field": "Sprint",
-                   "previous_value": 2, "previous_option": {"id": "opt-c", "name": "3"},
+                   "type": "drop_down", "previous_value": 2, "previous_option": {"id": "opt-c", "name": "3"},
                    "value": None, "verified": True}
 
 
