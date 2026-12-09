@@ -25,6 +25,7 @@ use the official one for everyday work, and this one for the gaps.
 | `get_task_lists(task_id)` | Shows every list a task is on: its home list and the other lists it was added to (for example a sprint list). Read-only. |
 | `upload_attachment(task_id, path, filename=None)` | Uploads a local file (up to 1 GB, held in memory while it is sent, no upload ticket) as a task attachment, then reads the task back and returns `attachment_id`, `url` and `verified`. Only reads files inside `CLICKUP_UPLOAD_DIRS`. |
 | `set_task_dates(task_id, start_date=None, due_date=None, restore_cascade=True)` | Sets a task's start and/or due date (`YYYY-MM-DD`, or `""` to clear). With `restore_cascade`, it snapshots every task date on the home list first, then sets back any task that "Reschedule dependencies" moved, and reports what moved and what was restored. Each restore re-reads the list, so a large cascade on a long list takes a while (about 60 requests and 30 seconds for 13 unrelated moves on 300 tasks). |
+| `create_task_comment(task_id, text, notify_all=False)` | Posts a plain-text comment where `<@user_id>` becomes an @mention stored the same way as a mention made in the app, then reads the comments back and returns `comment_id` and `verified`. Other `<@...>` text is refused. Ids must be workspace members; `find_member` gives them. |
 
 Sprint Points is ClickUp's native points estimate (`PUT /api/v2/task/{id}` with `{"points": n}`).
 It is not a custom field, so the official server's custom-field tools cannot set it.
@@ -120,6 +121,7 @@ A client that does not need a group then does not pay for its tool descriptions 
 | `lists` | `get_task_lists` |
 | `attachments` | `upload_attachment` |
 | `dates` | `set_task_dates` |
+| `comments` | `create_task_comment` |
 
 Set `CLICKUP_TOOLSETS=points` to load just that group, `points,members` for two, or `all` (the
 default when unset) for everything. Names are case-insensitive. Unknown names are ignored with a
@@ -172,10 +174,13 @@ claude mcp add clickup-mcp-plus \
   so it needs edit access to the moved tasks. It sets back the most upstream moved task first
   and re-reads the list, expecting ClickUp to shift that task's dependents back too; anything
   still moved after that is set back one by one and reported.
+- `create_task_comment` posts as you. Its mentions are stored the way the ClickUp app stores
+  them; `verified` checks that storage, not that a notification was delivered. The comment is
+  read back from the task's newest 25 comments.
 - `set_sprint_points`, `set_sprint_points_bulk`, `create_checklist`, `update_checklist_item`,
-  `upload_attachment` and `set_task_dates` write to ClickUp, and `delete_checklist_item`,
-  `delete_checklist` and `clear_custom_field` delete data. Configure your client to ask before
-  running them. In OpenCode, for example:
+  `upload_attachment`, `set_task_dates` and `create_task_comment` write to ClickUp, and
+  `delete_checklist_item`, `delete_checklist` and `clear_custom_field` delete data. Configure
+  your client to ask before running them. In OpenCode, for example:
   `{ "action": "clickup-mcp-plus_set_sprint_points", "effect": "ask" }`, and the same for each of
   the other write tools.
 - Writes are verified, so a silent failure shows up as `verified: false`: by reading the task
