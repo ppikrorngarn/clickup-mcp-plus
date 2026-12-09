@@ -14,7 +14,7 @@ GROUPS = {
     "checklists": {"get_checklists", "create_checklist", "update_checklist_item",
                    "delete_checklist_item", "delete_checklist"},
     "members": {"find_member"},
-    "fields": {"get_custom_fields", "clear_custom_field"},
+    "fields": {"get_custom_fields", "clear_custom_field", "set_custom_field"},
     "lists": {"get_task_lists"},
     "attachments": {"upload_attachment"},
     "dates": {"set_task_dates"},
@@ -95,7 +95,7 @@ def test_tools_register_in_source_order(monkeypatch):
         "set_sprint_points", "get_sprint_points", "set_sprint_points_bulk",
         "get_checklists", "create_checklist", "update_checklist_item", "delete_checklist_item",
         "delete_checklist", "find_member", "get_custom_fields", "clear_custom_field",
-        "get_task_lists", "upload_attachment", "set_task_dates", "create_task_comment",
+        "set_custom_field", "get_task_lists", "upload_attachment", "set_task_dates", "create_task_comment",
     ]
 
 

@@ -20,7 +20,8 @@ use the official one for everyday work, and this one for the gaps.
 | `delete_checklist_item(checklist_id, item_id, task_id=None)` | Deletes one item. |
 | `delete_checklist(checklist_id, task_id=None)` | Deletes a checklist and all its items. |
 | `find_member(query, limit=5)` | Finds workspace members by name, nickname, email or initials. Read-only. |
-| `get_custom_fields(task_id)` | Lists a task's custom fields: id, name, type and current value, plus options (`{id, name}`) and the selected option for dropdowns. Read-only. |
+| `get_custom_fields(task_id)` | Lists a task's custom fields: id, name, type and current value, plus options (`{id, name}`) for dropdowns and labels, and the selected option for dropdowns. Read-only. |
+| `set_custom_field(task_id, field_id, value)` | Sets a dropdown, labels, text, number or checkbox field (options by name or id), after checking the field is on the task; returns the previous value, then reads the task back and returns `verified`. |
 | `clear_custom_field(task_id, field_id)` | Removes a custom field's value after checking the field is on the task, returns the previous value, then reads the task back and returns `verified`. |
 | `get_task_lists(task_id)` | Shows every list a task is on: its home list and the other lists it was added to (for example a sprint list). Read-only. |
 | `upload_attachment(task_id, path, filename=None)` | Uploads a local file (up to 1 GB, held in memory while it is sent, no upload ticket) as a task attachment, then reads the task back and returns `attachment_id`, `url` and `verified`. Only reads files inside `CLICKUP_UPLOAD_DIRS`. |
@@ -83,13 +84,31 @@ for 5 minutes.
 Dropdown custom fields cannot be cleared by setting an empty value: the API rejects it with
 "Value must be an option index or uuid". `clear_custom_field` uses
 `DELETE /api/v2/task/{id}/field/{field_id}` (Remove Custom Field Value) instead. Find the
-`field_id` with `get_custom_fields`, which also lists each dropdown's options as `{id, name}`.
+`field_id` with `get_custom_fields`, which also lists each dropdown's and labels field's options
+as `{id, name}`.
 
 `clear_custom_field` reads the task first. A field that is not on the task is refused and nothing
 is cleared; an already empty field is left alone. The result keeps `previous_value` and, for
-dropdowns, `previous_option` (`{id, name}`), so a wrong clear can be undone by setting the option
-again (`POST /api/v2/task/{id}/field/{field_id}` with `{"value": "<option id>"}`). Then the task is
-read back and `verified` says whether the field is empty.
+dropdowns, `previous_option` (`{id, name}`), so a wrong clear can be undone with
+`set_custom_field`. Then the task is read back and `verified` says whether the field is empty.
+
+`set_custom_field` takes the value in the field's own shape:
+
+| Field type | `value` |
+|---|---|
+| `drop_down` | an option name or id |
+| `labels` | a list of option names or ids; it replaces the current labels |
+| `short_text`, `text`, `url`, `email`, `phone` | a non-empty string |
+| `number` | a number |
+| `checkbox` | `true` or `false` |
+
+An option id wins over an option name; names match case-insensitively with surrounding spaces
+ignored, and a name that two options share is refused, so pass the id. Other field types
+(people, tasks, dates, currency, ratings and so on) are refused. Like `clear_custom_field`
+it reads the task first, refuses a field that is not on it, returns `previous_value` (and
+`previous_option` for dropdowns), and sends nothing when the field already holds the value. The
+read-back compares in ClickUp's own shapes: dropdowns come back as an option index and numbers as
+strings.
 
 ## Requirements
 
@@ -117,7 +136,7 @@ A client that does not need a group then does not pay for its tool descriptions 
 | `points` | `get_sprint_points`, `set_sprint_points`, `set_sprint_points_bulk` |
 | `checklists` | `get_checklists`, `create_checklist`, `update_checklist_item`, `delete_checklist_item`, `delete_checklist` |
 | `members` | `find_member` |
-| `fields` | `get_custom_fields`, `clear_custom_field` |
+| `fields` | `get_custom_fields`, `set_custom_field`, `clear_custom_field` |
 | `lists` | `get_task_lists` |
 | `attachments` | `upload_attachment` |
 | `dates` | `set_task_dates` |
@@ -179,9 +198,9 @@ claude mcp add clickup-mcp-plus \
   `verified` checks that storage from the read-back, not the notification itself. The comment is
   read back from the task's newest 25 comments.
 - `set_sprint_points`, `set_sprint_points_bulk`, `create_checklist`, `update_checklist_item`,
-  `upload_attachment`, `set_task_dates` and `create_task_comment` write to ClickUp, and
-  `delete_checklist_item`, `delete_checklist` and `clear_custom_field` delete data. Configure
-  your client to ask before running them. In OpenCode, for example:
+  `upload_attachment`, `set_task_dates`, `create_task_comment` and `set_custom_field` write
+  to ClickUp, and `delete_checklist_item`, `delete_checklist` and `clear_custom_field` delete
+  data. Configure your client to ask before running them. In OpenCode, for example:
   `{ "action": "clickup-mcp-plus_set_sprint_points", "effect": "ask" }`, and the same for each of
   the other write tools.
 - Writes are verified, so a silent failure shows up as `verified: false`: by reading the task
