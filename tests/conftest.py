@@ -41,7 +41,7 @@ class FakeApi:
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
     """Isolate every test from the developer's real token, workspace and cached ids."""
-    for name in ("CLICKUP_API_TOKEN", "CLICKUP_ENV_FILE", "CLICKUP_TEAM_ID"):
+    for name in ("CLICKUP_API_TOKEN", "CLICKUP_ENV_FILE", "CLICKUP_TEAM_ID", "CLICKUP_UPLOAD_DIRS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(server, "_team_id_cache", None)
     monkeypatch.setattr(server, "_last_headers", {})

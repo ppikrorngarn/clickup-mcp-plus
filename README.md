@@ -23,6 +23,7 @@ use the official one for everyday work, and this one for the gaps.
 | `get_custom_fields(task_id)` | Lists a task's custom fields: id, name, type and current value, plus options (`{id, name}`) and the selected option for dropdowns. Read-only. |
 | `clear_custom_field(task_id, field_id)` | Removes a custom field's value after checking the field is on the task, returns the previous value, then reads the task back and returns `verified`. |
 | `get_task_lists(task_id)` | Shows every list a task is on: its home list and the other lists it was added to (for example a sprint list). Read-only. |
+| `upload_attachment(task_id, path, filename=None)` | Uploads a local file (up to 1 GB, held in memory while it is sent, no upload ticket) as a task attachment, then reads the task back and returns `attachment_id`, `url` and `verified`. Only reads files inside `CLICKUP_UPLOAD_DIRS`. |
 
 Sprint Points is ClickUp's native points estimate (`PUT /api/v2/task/{id}` with `{"points": n}`).
 It is not a custom field, so the official server's custom-field tools cannot set it.
@@ -101,6 +102,7 @@ read back and `verified` says whether the field is empty.
 | `CLICKUP_API_TOKEN` | yes, unless `CLICKUP_ENV_FILE` is set | Your personal API token (`pk_...`). |
 | `CLICKUP_ENV_FILE` | no | Path to a dotenv file that defines `CLICKUP_API_TOKEN`, so the token stays out of client config. `export`, quotes, a trailing `# comment` and a UTF-8 BOM are all accepted. |
 | `CLICKUP_TEAM_ID` | no | Workspace id, used for custom task ids and `find_member`. If unset, the server uses the token's workspace when it has exactly one. |
+| `CLICKUP_UPLOAD_DIRS` | for `upload_attachment` | Directories `upload_attachment` may read files from, separated by `:` (`;` on Windows). Unset means uploads are refused; a filesystem root (`/`) is not accepted. |
 | `CLICKUP_TOOLSETS` | no | Comma-separated toolsets to register (for example `points,members`), or `all`. Default: `all`. See [Toolsets](#toolsets). |
 
 ### Toolsets
@@ -115,6 +117,7 @@ A client that does not need a group then does not pay for its tool descriptions 
 | `members` | `find_member` |
 | `fields` | `get_custom_fields`, `clear_custom_field` |
 | `lists` | `get_task_lists` |
+| `attachments` | `upload_attachment` |
 
 Set `CLICKUP_TOOLSETS=points` to load just that group, `points,members` for two, or `all` (the
 default when unset) for everything. Names are case-insensitive. Unknown names are ignored with a
@@ -158,9 +161,14 @@ claude mcp add clickup-mcp-plus \
 
 - The token is read from the environment or the dotenv file only. It is never printed, logged,
   or returned in tool output.
-- `set_sprint_points`, `set_sprint_points_bulk`, `create_checklist` and `update_checklist_item`
-  write to ClickUp, and `delete_checklist_item`, `delete_checklist` and `clear_custom_field` delete
-  data. Configure your client to ask before running them. In OpenCode, for example:
+- `upload_attachment` reads local files, so a prompt injection could try to upload a secret. It
+  reads only regular files inside `CLICKUP_UPLOAD_DIRS` (symlinks are resolved first, and a file
+  swapped after the check is refused) and refuses
+  hidden files and anything in a hidden directory, such as `.env` or `.git/`. Point it at an
+  evidence folder, not your home directory.
+- `set_sprint_points`, `set_sprint_points_bulk`, `create_checklist`, `update_checklist_item` and
+  `upload_attachment` write to ClickUp, and `delete_checklist_item`, `delete_checklist` and
+  `clear_custom_field` delete data. Configure your client to ask before running them. In OpenCode, for example:
   `{ "action": "clickup-mcp-plus_set_sprint_points", "effect": "ask" }`, and the same for each of
   the other write tools.
 - Writes are verified, so a silent failure shows up as `verified: false`: by reading the task

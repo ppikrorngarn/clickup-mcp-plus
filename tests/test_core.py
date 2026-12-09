@@ -94,6 +94,7 @@ def test_api_sends_token_and_returns_json(monkeypatch):
     assert (status, data) == (200, {"ok": 1})
     assert seen["url"] == "https://api.clickup.com/api/v2/task/abc"
     assert seen["headers"]["Authorization"] == "pk_test"
+    assert seen["headers"]["Content-Type"] == "application/json"
     assert seen["params"] == {"a": "1"} and seen["body"] == {"points": 2}
 
 
