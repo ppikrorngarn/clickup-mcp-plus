@@ -12,14 +12,14 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
 import server
-from clickup_mcp_plus import core
+from clickup_mcp_plus import core, dates
 
 BKK = ZoneInfo("Asia/Bangkok")
 DAY = 86_400_000
 
 
 def ms(day):
-    return server._day_ms(date.fromisoformat(day), BKK)
+    return dates._day_ms(date.fromisoformat(day), BKK)
 
 
 class FakeClickUp:
@@ -79,13 +79,13 @@ class FakeClickUp:
         return 200, dict(task)
 
     def day(self, tid, field):
-        return server._ms_day(self.tasks[tid][field], BKK)
+        return dates._ms_day(self.tasks[tid][field], BKK)
 
 
 @pytest.fixture
 def no_sleep(monkeypatch):
     sleeps = []
-    monkeypatch.setattr(server.time, "sleep", sleeps.append)
+    monkeypatch.setattr(dates.time, "sleep", sleeps.append)
     return sleeps
 
 
@@ -106,7 +106,7 @@ def run(*args, **kw):
 
 def test_date_is_stored_as_0400_in_the_user_timezone():
     assert ms("2026-12-09") == 1796763600000  # 2026-12-08T21:00Z
-    assert server._ms_day(str(ms("2026-12-09")), BKK) == "2026-12-09"
+    assert dates._ms_day(str(ms("2026-12-09")), BKK) == "2026-12-09"
 
 
 def test_sets_due_date_with_no_dependents(monkeypatch, no_sleep):
@@ -116,7 +116,7 @@ def test_sets_due_date_with_no_dependents(monkeypatch, no_sleep):
     assert out["timezone"] == "Asia/Bangkok"
     assert out["guard"] == {"list_id": "L1", "tasks_checked": 4, "moved_by_cascade": [],
                             "restored": [], "still_moved": []}
-    assert no_sleep == [server.CASCADE_SETTLE_SECONDS]  # gives ClickUp time to cascade
+    assert no_sleep == [dates.CASCADE_SETTLE_SECONDS]  # gives ClickUp time to cascade
 
 
 def test_cascade_is_restored_upstream_first(monkeypatch, no_sleep):
@@ -181,7 +181,7 @@ def test_snapshot_failure_writes_nothing(monkeypatch, no_sleep):
 
 
 def test_list_is_read_page_by_page(monkeypatch, no_sleep):
-    monkeypatch.setattr(server, "LIST_PAGE_SIZE", 3)
+    monkeypatch.setattr(dates, "LIST_PAGE_SIZE", 3)
     fake = install(monkeypatch, FakeClickUp(CHAIN, DEPS, page_size=3))
     out = run(A, due_date="2026-12-08")
     assert out["guard"]["tasks_checked"] == 4 and out["guard"]["still_moved"] == []
@@ -212,7 +212,7 @@ def test_invalid_input_writes_nothing(monkeypatch, no_sleep, kw, message):
 
 def test_bad_timezone_falls_back_to_utc(monkeypatch):
     monkeypatch.setattr(core, "_api", lambda *a, **k: (200, {"user": {"timezone": "Mars/Base"}}))
-    assert str(server._user_tz()) == "UTC"
+    assert str(dates._user_tz()) == "UTC"
 
 
 def test_restore_cascade_must_be_a_boolean(monkeypatch):
@@ -225,8 +225,8 @@ def test_restore_cascade_must_be_a_boolean(monkeypatch):
 def test_dst_zone_keeps_0400_local_on_both_sides_of_the_change():
     ny = ZoneInfo("America/New_York")
     for day in ("2026-03-07", "2026-03-09", "2026-11-01", "2026-11-02"):
-        stamp = server._day_ms(date.fromisoformat(day), ny)
-        local = server.datetime.fromtimestamp(stamp / 1000, ny)
+        stamp = dates._day_ms(date.fromisoformat(day), ny)
+        local = dates.datetime.fromtimestamp(stamp / 1000, ny)
         assert (local.date().isoformat(), local.hour) == (day, 4)
 
 
@@ -239,7 +239,7 @@ def test_restore_sends_only_moved_fields_with_their_time_flags(monkeypatch, no_s
 
 
 def test_pages_continue_when_last_page_is_missing(monkeypatch, no_sleep):
-    monkeypatch.setattr(server, "LIST_PAGE_SIZE", 2)
+    monkeypatch.setattr(dates, "LIST_PAGE_SIZE", 2)
     fake = install(monkeypatch, FakeClickUp(CHAIN, DEPS, page_size=2, send_last_page=False))
     out = run(A, due_date="2026-12-08")
     assert out["guard"]["tasks_checked"] == 4 and out["guard"]["still_moved"] == []
@@ -304,8 +304,8 @@ def test_target_read_back_failure_keeps_ok(monkeypatch, no_sleep):
 
 def test_same_value_as_int_or_str_is_not_a_move():
     tasks = {"t": {"start": 1, "due": None}}
-    assert server._moved(tasks, {"t": {"start": "1", "due": None}}, "x") == []
-    assert server._moved(tasks, {"t": {"start": "2", "due": None}}, "x") == ["t"]
+    assert dates._moved(tasks, {"t": {"start": "1", "due": None}}, "x") == []
+    assert dates._moved(tasks, {"t": {"start": "2", "due": None}}, "x") == ["t"]
 
 
 def test_target_read_back_retries_a_rate_limit(monkeypatch, no_sleep):

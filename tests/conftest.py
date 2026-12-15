@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.pop("CLICKUP_TOOLSETS", None)
 
 import server  # noqa: E402
-from clickup_mcp_plus import core, members  # noqa: E402
+from clickup_mcp_plus import core, dates, members  # noqa: E402
 
 
 class FakeApi:
@@ -47,7 +47,7 @@ def clean_env(monkeypatch):
     monkeypatch.setattr(core, "_team_id_cache", None)
     monkeypatch.setattr(core, "_last_headers", {})
     monkeypatch.setattr(members, "_member_cache", {})
-    monkeypatch.setattr(server, "_user_tz_cache", None)
+    monkeypatch.setattr(dates, "_user_tz_cache", None)
 
 
 @pytest.fixture
