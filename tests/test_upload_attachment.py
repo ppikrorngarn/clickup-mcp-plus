@@ -6,7 +6,7 @@ import os
 import pytest
 
 import server
-from clickup_mcp_plus import core
+from clickup_mcp_plus import core, attachments
 
 UP = {"id": "att-1.txt", "title": "proof.txt", "url": "https://files.example/att-1.txt"}
 
@@ -44,7 +44,7 @@ def test_uploads_then_verifies(upload_dir, api):
     assert out == {"ok": True, "attachment_id": "att-1.txt", "title": "proof.txt",
                    "url": UP["url"], "size_bytes": 5, "task": "ABC-1", "verified": True}
     assert calls[0] == ("POST", "/task/86abc1xyz/attachment", {}, ("proof.txt", b"hello"),
-                        server.UPLOAD_TIMEOUT)
+                        attachments.UPLOAD_TIMEOUT)
     assert calls[1][0] == "GET"
 
 
@@ -134,7 +134,7 @@ def test_second_upload_dir_and_tilde(tmp_path, api, monkeypatch):
 
 
 def test_too_large_is_refused(upload_dir, api, monkeypatch):
-    monkeypatch.setattr(server, "UPLOAD_MAX_BYTES", 4)
+    monkeypatch.setattr(attachments, "UPLOAD_MAX_BYTES", 4)
     out = json.loads(server.upload_attachment("86abc1xyz", str(upload_dir / "proof.txt")))
     assert "larger" in out["error"] and api[0] == []
 
@@ -210,7 +210,7 @@ def test_nul_in_path_is_a_json_error(upload_dir, api):
 def test_file_swapped_after_the_check_is_refused(upload_dir, api, monkeypatch, tmp_path):
     secret = tmp_path / "secret.txt"
     secret.write_text("top secret")
-    real_check = server._upload_source
+    real_check = attachments._upload_source
 
     def check_then_swap(path):
         result = real_check(path)
@@ -218,13 +218,13 @@ def test_file_swapped_after_the_check_is_refused(upload_dir, api, monkeypatch, t
         os.symlink(secret, upload_dir / "proof.txt")
         return result
 
-    monkeypatch.setattr(server, "_upload_source", check_then_swap)
+    monkeypatch.setattr(attachments, "_upload_source", check_then_swap)
     out = json.loads(server.upload_attachment("86abc1xyz", str(upload_dir / "proof.txt")))
     assert "error" in out and api[0] == []
 
 
 def test_file_replaced_by_another_file_is_refused(upload_dir, api, monkeypatch):
-    real_check = server._upload_source
+    real_check = attachments._upload_source
 
     def check_then_replace(path):
         result = real_check(path)
@@ -233,13 +233,13 @@ def test_file_replaced_by_another_file_is_refused(upload_dir, api, monkeypatch):
         (upload_dir / "proof.txt").write_text("other")
         return result
 
-    monkeypatch.setattr(server, "_upload_source", check_then_replace)
+    monkeypatch.setattr(attachments, "_upload_source", check_then_replace)
     out = json.loads(server.upload_attachment("86abc1xyz", str(upload_dir / "proof.txt")))
     assert "changed after it was checked" in out["error"] and api[0] == []
 
 
 def test_growth_past_the_cap_is_refused_and_size_is_bytes_sent(upload_dir, api, monkeypatch):
-    real_check = server._upload_source
+    real_check = attachments._upload_source
 
     def check_then_grow(path):
         result = real_check(path)
@@ -247,10 +247,10 @@ def test_growth_past_the_cap_is_refused_and_size_is_bytes_sent(upload_dir, api, 
             fh.write("!" * 10)
         return result
 
-    monkeypatch.setattr(server, "_upload_source", check_then_grow)
+    monkeypatch.setattr(attachments, "_upload_source", check_then_grow)
     out = json.loads(server.upload_attachment("86abc1xyz", str(upload_dir / "proof.txt")))
     assert out["size_bytes"] == 15 and api[0][0][3] == ("proof.txt", b"hello" + b"!" * 10)
-    monkeypatch.setattr(server, "UPLOAD_MAX_BYTES", 20)
+    monkeypatch.setattr(attachments, "UPLOAD_MAX_BYTES", 20)
     out = json.loads(server.upload_attachment("86abc1xyz", str(upload_dir / "proof.txt")))
     assert "grew past" in out["error"]
 
