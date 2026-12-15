@@ -5,7 +5,7 @@ import json
 import pytest
 
 import server
-from clickup_mcp_plus import core
+from clickup_mcp_plus import core, members
 
 TEAM_ID = "1000001"
 
@@ -129,11 +129,11 @@ def test_bad_limit_is_error(members_api, limit):
 
 def test_member_list_is_cached(members_api, monkeypatch):
     clock = [1000.0]
-    monkeypatch.setattr(server.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(members.time, "monotonic", lambda: clock[0])
     _find("jo")
     _find("kp")
     assert len(members_api) == 1
-    clock[0] += server.MEMBER_CACHE_TTL + 1
+    clock[0] += members.MEMBER_CACHE_TTL + 1
     _find("jo")
     assert len(members_api) == 2
 
@@ -207,7 +207,7 @@ def test_several_workspaces_need_team_id(fake_api):
     fake_api.on("GET", "/team", (200, {"teams": [{"id": "1", "members": []}, {"id": "2", "members": []}]}))
     error = _find("quinn")["error"]
     assert "set CLICKUP_TEAM_ID" in error and "sees 2 workspaces" in error
-    assert server._member_cache == {}
+    assert members._member_cache == {}
 
 
 def test_find_member_is_registered():

@@ -7,7 +7,7 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
 import server
-from clickup_mcp_plus import core
+from clickup_mcp_plus import core, members as members_mod
 
 PATH = "/task/86abc1xyz/comment"
 NAMES = {1: "One", 2: "Two", 3: "Three", 42: "Minh"}
@@ -21,7 +21,7 @@ def members(monkeypatch):
         calls.append(1)
         return [{"id": i, "username": n, "email": "", "initials": ""} for i, n in NAMES.items()]
 
-    monkeypatch.setattr(server, "_workspace_members", _members)
+    monkeypatch.setattr(members_mod, "_workspace_members", _members)
     return calls
 
 
@@ -69,9 +69,9 @@ def test_member_lookup_only_when_there_are_mentions(fake_api, members):
 
 def test_member_lookup_failure_posts_nothing(fake_api, monkeypatch):
     def fail():
-        raise server._ApiError(401, {"err": "Token invalid", "ECODE": "OAUTH_025"})
+        raise members_mod._ApiError(401, {"err": "Token invalid", "ECODE": "OAUTH_025"})
 
-    monkeypatch.setattr(server, "_workspace_members", fail)
+    monkeypatch.setattr(members_mod, "_workspace_members", fail)
     out = json.loads(server.create_task_comment("86abc1xyz", "hi <@42>"))
     assert out["error"] == "OAUTH_025" and fake_api.calls == []
 
@@ -175,7 +175,7 @@ def test_long_or_non_ascii_ids_are_refused(fake_api, text):
 
 
 def test_members_without_username_or_numeric_id_cannot_be_mentioned(monkeypatch, fake_api):
-    monkeypatch.setattr(server, "_workspace_members", lambda: [
+    monkeypatch.setattr(members_mod, "_workspace_members", lambda: [
         {"id": 5, "username": "", "email": "", "initials": ""},
         {"id": "x6", "username": "Six", "email": "", "initials": ""}])
     out = json.loads(server.create_task_comment("86abc1xyz", "<@5>"))
@@ -190,9 +190,9 @@ def test_unknown_id_refreshes_the_member_cache_once(monkeypatch, fake_api):
         calls.append(1)
         return next(lists)
 
-    monkeypatch.setattr(server, "_workspace_members", members)
-    server._member_cache["t"] = (0, [])
+    monkeypatch.setattr(members_mod, "_workspace_members", members)
+    members_mod._member_cache["t"] = (0, [])
     fake_api.on("POST", PATH, (200, {"id": "901"}))
     fake_api.on("GET", PATH, (200, stored([resolved(42)])))
     out = json.loads(server.create_task_comment("86abc1xyz", "<@42>"))
-    assert out["verified"] is True and len(calls) == 2 and server._member_cache == {}
+    assert out["verified"] is True and len(calls) == 2 and members_mod._member_cache == {}
