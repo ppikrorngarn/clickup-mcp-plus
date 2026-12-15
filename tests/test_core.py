@@ -6,6 +6,7 @@ import pytest
 
 import server
 from clickup_mcp_plus import core
+from clickup_mcp_plus import points as points_mod
 
 
 # --- _token -------------------------------------------------------------------------------
@@ -207,27 +208,27 @@ def test_invalid_task_ids(bad):
     ({}, None),
 ])
 def test_points_of(data, expected):
-    assert server._points_of(data) == expected
+    assert points_mod._points_of(data) == expected
 
 
 def test_points_of_returns_float_for_plain_numbers():
-    assert isinstance(server._points_of({"points": 3}), float)
+    assert isinstance(points_mod._points_of({"points": 3}), float)
 
 
 @pytest.mark.parametrize("points", [0.5, 1, 2.5, 40])
 def test_points_error_accepts(points):
-    assert server._points_error(points) is None
+    assert points_mod._points_error(points) is None
 
 
 @pytest.mark.parametrize("points", [0, -1, 40.5, 41, "3", None, True,
                                     float("nan"), float("inf"), float("-inf")])
 def test_points_error_rejects_out_of_range_and_non_numbers(points):
-    assert server._points_error(points) == "points must be a number from 0.5 to 40"
+    assert points_mod._points_error(points) == "points must be a number from 0.5 to 40"
 
 
 @pytest.mark.parametrize("points", [0.3, 1.25, 2.7])
 def test_points_error_rejects_non_half_steps(points):
-    assert "0.5 steps" in server._points_error(points)
+    assert "0.5 steps" in points_mod._points_error(points)
 
 
 def test_err_includes_detail_only_when_present():

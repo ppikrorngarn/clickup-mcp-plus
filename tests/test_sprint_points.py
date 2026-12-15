@@ -5,6 +5,7 @@ import json
 import pytest
 
 import server
+from clickup_mcp_plus import points
 
 TASK = "86abc1xyz"
 PATH = f"/task/{TASK}"
@@ -121,7 +122,7 @@ def test_set_rejects_bad_task_id_without_writing(fake_api):
 
 def test_set_retries_once_after_a_rate_limit(fake_api, monkeypatch):
     sleeps = []
-    monkeypatch.setattr(server.time, "sleep", sleeps.append)
+    monkeypatch.setattr(points.time, "sleep", sleeps.append)
     puts = iter([(429, {"err": "Rate limit reached", "ECODE": "APP_002"}), (200, {})])
     fake_api.on("PUT", PATH, lambda params, body: next(puts))
     fake_api.on("GET", PATH, (200, {"id": "86abc1xyz", "points": 3, "status": {"status": "open"}}))
@@ -130,7 +131,7 @@ def test_set_retries_once_after_a_rate_limit(fake_api, monkeypatch):
 
 
 def test_set_reports_a_second_rate_limit(fake_api, monkeypatch):
-    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    monkeypatch.setattr(points.time, "sleep", lambda s: None)
     fake_api.on("PUT", PATH, (429, {"err": "Rate limit reached", "ECODE": "APP_002"}))
     out = json.loads(server.set_sprint_points("86abc1xyz", 3))
     assert out == {"error": "APP_002", "status": 429, "detail": "Rate limit reached"}

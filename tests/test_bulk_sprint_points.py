@@ -3,7 +3,7 @@ import json
 import pytest
 
 import server
-from clickup_mcp_plus import core
+from clickup_mcp_plus import core, points
 
 
 class FakeApi:
@@ -35,7 +35,7 @@ class FakeApi:
 @pytest.fixture
 def fake(monkeypatch):
     sleeps = []
-    monkeypatch.setattr(server.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(points.time, "sleep", lambda s: sleeps.append(s))
     monkeypatch.setattr(core, "_team_id_cache", "1234567")
     api = FakeApi(points={"ABC-1": 1.0, "ABC-2": 2.0})
     api.sleeps = sleeps
@@ -108,7 +108,7 @@ def test_empty_and_too_many(fake):
 
 def test_max_items_allowed_and_paced(fake, monkeypatch):
     clock = iter(range(0, 1000))
-    monkeypatch.setattr(server.time, "monotonic", lambda: float(next(clock)) * 0.1)
+    monkeypatch.setattr(points.time, "monotonic", lambda: float(next(clock)) * 0.1)
     items = [{"task_id": f"ABC-{i}", "points": 1} for i in range(20)]
     out = run(items)
     assert out["summary"] == {"ok": True, "verified_count": 20, "failed_count": 0}
@@ -116,7 +116,7 @@ def test_max_items_allowed_and_paced(fake, monkeypatch):
     # one pause before every item after the first
     assert len(fake.sleeps) == 19
     # the clock advances 0.1 s between items, so pacing sleeps only the remainder
-    assert fake.sleeps == pytest.approx([server.BULK_ITEM_INTERVAL - 0.1] * 19)
+    assert fake.sleeps == pytest.approx([points.BULK_ITEM_INTERVAL - 0.1] * 19)
 
 
 def test_per_item_failure_does_not_stop_others(fake):
@@ -147,7 +147,7 @@ def test_unverified_read_back(fake, monkeypatch):
 
 def test_429_waits_for_reset_and_retries_once(fake, monkeypatch):
     fake.rate_limit_puts = 1
-    monkeypatch.setattr(server.time, "time", lambda: 1000.0)
+    monkeypatch.setattr(points.time, "time", lambda: 1000.0)
     core._last_headers.update({"x-ratelimit-reset": "1007"})
     out = run([{"task_id": "ABC-1", "points": 3}])
     assert out["summary"]["ok"] is True
@@ -177,7 +177,7 @@ def test_api_records_rate_limit_headers(monkeypatch):
 
     monkeypatch.setenv("CLICKUP_API_TOKEN", "pk_test")
     monkeypatch.setattr(core.requests, "request", lambda *a, **k: Resp())
-    monkeypatch.setattr(server.time, "time", lambda: 1990.0)
+    monkeypatch.setattr(points.time, "time", lambda: 1990.0)
     status, _ = server._api("PUT", "/task/86abc1xyz", body={"points": 1})
     assert status == 429
     assert core._rate_limit_wait() == 10.0
@@ -228,7 +228,7 @@ def test_item_with_two_problems_gets_one_entry(fake):
     (None, 30.0),        # missing: capped wait
 ])
 def test_rate_limit_wait_clamps(monkeypatch, reset, expected):
-    monkeypatch.setattr(server.time, "time", lambda: 1000.0)
+    monkeypatch.setattr(points.time, "time", lambda: 1000.0)
     if reset is not None:
         core._last_headers["x-ratelimit-reset"] = reset
     assert core._rate_limit_wait() == expected
@@ -270,7 +270,7 @@ def test_network_error_is_reported_per_item(fake, monkeypatch):
 
 
 def test_workspace_lookup_failure_stops_remaining_items(fake_api, monkeypatch):
-    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    monkeypatch.setattr(points.time, "sleep", lambda s: None)
     fake_api.on("GET", "/team", (401, {"err": "Token invalid"}))
     out = run([{"task_id": "ABC-1", "points": 3}, {"task_id": "ABC-2", "points": 5}])
     first, second = out["results"]
@@ -337,6 +337,6 @@ def test_rate_limit_header_is_read_in_any_case(monkeypatch, name):
 
     monkeypatch.setenv("CLICKUP_API_TOKEN", "pk_test")
     monkeypatch.setattr(core.requests, "request", lambda *a, **k: Resp())
-    monkeypatch.setattr(server.time, "time", lambda: 1000.0)
+    monkeypatch.setattr(points.time, "time", lambda: 1000.0)
     server._api("PUT", "/task/86abc1xyz", body={"points": 1})
     assert core._rate_limit_wait() == 7.0
