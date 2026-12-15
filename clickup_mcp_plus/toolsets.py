@@ -16,7 +16,8 @@ def toolset(group: str) -> Callable[[Callable], Callable]:
     """Mark a function as a tool in `group`. Registration happens in _register_toolsets()."""
     def wrap(fn: Callable) -> Callable:
         fns = _TOOLSETS.setdefault(group, [])
-        # A module reload (tests) re-runs the decorators: replace, do not duplicate.
+        # A reload of a tool module re-runs the decorators against this shared registry:
+        # replace, do not duplicate.
         for i, existing in enumerate(fns):
             if existing.__name__ == fn.__name__:
                 fns[i] = fn
