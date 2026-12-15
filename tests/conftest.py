@@ -1,4 +1,4 @@
-"""Shared test setup. Every test runs offline: server._api is replaced by a fake."""
+"""Shared test setup. Every test runs offline: core._api is replaced by a fake."""
 
 import os
 import sys
@@ -10,10 +10,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.pop("CLICKUP_TOOLSETS", None)
 
 import server  # noqa: E402
+from clickup_mcp_plus import core  # noqa: E402
 
 
 class FakeApi:
-    """Stands in for server._api. Register responses per (method, path); every call is recorded.
+    """Stands in for core._api. Register responses per (method, path); every call is recorded.
 
     A response is a (status, body) tuple, or a callable taking (params, body) and returning one.
     Unregistered requests return 404 so a test fails loudly instead of hitting the network.
@@ -43,8 +44,8 @@ def clean_env(monkeypatch):
     """Isolate every test from the developer's real token, workspace and cached ids."""
     for name in ("CLICKUP_API_TOKEN", "CLICKUP_ENV_FILE", "CLICKUP_TEAM_ID", "CLICKUP_UPLOAD_DIRS"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(server, "_team_id_cache", None)
-    monkeypatch.setattr(server, "_last_headers", {})
+    monkeypatch.setattr(core, "_team_id_cache", None)
+    monkeypatch.setattr(core, "_last_headers", {})
     monkeypatch.setattr(server, "_member_cache", {})
     monkeypatch.setattr(server, "_user_tz_cache", None)
 
@@ -52,5 +53,5 @@ def clean_env(monkeypatch):
 @pytest.fixture
 def fake_api(monkeypatch):
     fake = FakeApi()
-    monkeypatch.setattr(server, "_api", fake)
+    monkeypatch.setattr(core, "_api", fake)
     return fake

@@ -7,6 +7,7 @@ import pytest
 from mcp.server.fastmcp import FastMCP
 
 import server
+from clickup_mcp_plus import core, toolsets
 
 POINTS = {"get_sprint_points", "set_sprint_points", "set_sprint_points_bulk"}
 GROUPS = {
@@ -41,6 +42,8 @@ def _reload(monkeypatch, value):
 @pytest.fixture(autouse=True)
 def _restore_module(monkeypatch):
     yield
+    # Undo patches before reloading: the re-exports would otherwise capture a patched helper.
+    monkeypatch.undo()
     monkeypatch.delenv("CLICKUP_TOOLSETS", raising=False)
     importlib.reload(server)
 
@@ -117,7 +120,7 @@ def test_register_toolsets_on_fresh_server():
 
 
 def test_default_subset_is_configurable(monkeypatch):
-    monkeypatch.setattr(server, "DEFAULT_TOOLSETS", ("none-such",))
+    monkeypatch.setattr(toolsets, "DEFAULT_TOOLSETS", ("none-such",))
     srv = FastMCP("t")
     assert server._register_toolsets(srv, None) == []
 
@@ -129,7 +132,7 @@ def test_registered_tool_still_calls_api(monkeypatch):
         calls.append((method, path))
         return 200, {"id": "86abc1xyz", "points": 3, "status": {"status": "open"}}
 
-    monkeypatch.setattr(server, "_api", fake_api)
+    monkeypatch.setattr(core, "_api", fake_api)
     srv = FastMCP("t")
     server._register_toolsets(srv, "points")
     result = asyncio.run(srv.call_tool("get_sprint_points", {"task_id": "86abc1xyz"}))

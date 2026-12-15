@@ -31,166 +31,30 @@ from __future__ import annotations
 
 import json
 import math
-from decimal import Decimal, InvalidOperation
 import os
 import re
 import stat
-import sys
 import time
 import unicodedata
-import urllib.parse
-from datetime import date, datetime, timezone
-from typing import Annotated, Any, Callable
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import requests
 from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
 from mcp.server.fastmcp import FastMCP
 
+from clickup_mcp_plus import core
+from clickup_mcp_plus.toolsets import toolset
+
+# Re-exported for `import server` callers and tests; the live definitions are in the package.
+from clickup_mcp_plus.core import (API, CUSTOM_ID_RE, SHORT_ID_RE, RATE_LIMIT_MAX_WAIT,
+                                   _api, _api_retry, _err, _known_team_id, _rate_limit_wait,
+                                   _read_task, _task_path, _team_id, _team_id_from, _token)
+from clickup_mcp_plus.toolsets import DEFAULT_TOOLSETS, _TOOLSETS, _register_toolsets
+
 mcp = FastMCP("clickup-mcp-plus")
-
-API = "https://api.clickup.com/api/v2"
-CUSTOM_ID_RE = re.compile(r"^[A-Za-z]{2,10}-\d+$")
-SHORT_ID_RE = re.compile(r"^[a-z0-9]{7,12}$", re.IGNORECASE)
-
-_team_id_cache: str | None = None
-_last_headers: dict[str, str] = {}
-
-# Toolsets: each tool belongs to one group; CLICKUP_TOOLSETS picks the groups to register.
-DEFAULT_TOOLSETS = ("all",)  # used when CLICKUP_TOOLSETS is unset or empty
-_TOOLSETS: dict[str, list[Callable]] = {}
-
-
-def toolset(group: str) -> Callable[[Callable], Callable]:
-    """Mark a function as a tool in `group`. Registration happens in _register_toolsets()."""
-    def wrap(fn: Callable) -> Callable:
-        _TOOLSETS.setdefault(group, []).append(fn)
-        return fn
-    return wrap
-
-
-def _enabled_groups(raw: str | None) -> list[str]:
-    """Parse CLICKUP_TOOLSETS. Unknown names are ignored with a warning on stderr."""
-    names = [n.strip().lower() for n in (raw or "").split(",") if n.strip()] or list(DEFAULT_TOOLSETS)
-    unknown = [n for n in names if n != "all" and n not in _TOOLSETS]
-    if unknown:
-        print(f"clickup-mcp-plus: ignoring unknown toolset(s): {', '.join(unknown)} "
-              f"(known: {', '.join(sorted(_TOOLSETS))}, all)", file=sys.stderr)
-    if "all" in names:
-        return list(_TOOLSETS)
-    return [n for n in dict.fromkeys(names) if n in _TOOLSETS]
-
-
-def _register_toolsets(server: FastMCP, raw: str | None) -> list[str]:
-    """Add the tools of the enabled groups to `server`; returns the registered tool names."""
-    registered = []
-    for group in _enabled_groups(raw):
-        for fn in _TOOLSETS[group]:
-            server.add_tool(fn)
-            registered.append(fn.__name__)
-    return registered
-
-
-def _token() -> str | None:
-    tok = os.getenv("CLICKUP_API_TOKEN")
-    if tok:
-        return tok.strip()
-    env_file = os.getenv("CLICKUP_ENV_FILE")
-    if not env_file:
-        return None
-    try:
-        with open(os.path.expanduser(env_file), encoding="utf-8-sig") as fh:
-            for line in fh:
-                match = re.match(r"""^\s*(?:export\s+)?CLICKUP_API_TOKEN\s*=\s*"""
-                                 r"""(?:"([^"]*)"|'([^']*)'|([^\s#"'][^\s#]*))\s*(?:#.*)?$""", line)
-                value = next((g for g in match.groups() if g), None) if match else None
-                if value:
-                    return value
-    except OSError:
-        pass
-    return None
-
-
-def _api(method: str, path: str, params: dict[str, str] | None = None,
-         body: dict | None = None, files: dict | None = None,
-         timeout: float | tuple[float, float] = 30) -> tuple[int, dict]:
-    token = _token()
-    if not token:
-        return 0, {"error": "no_token",
-                   "detail": "Set CLICKUP_API_TOKEN, or CLICKUP_ENV_FILE pointing to a file that defines it"}
-    if not token.isascii() or any(ch.isspace() or not ch.isprintable() for ch in token):
-        return 0, {"error": "invalid_token",
-                   "detail": "CLICKUP_API_TOKEN must be printable ASCII with no spaces"}
-    headers = {"Authorization": token}
-    extra = {}
-    if files is None:
-        headers["Content-Type"] = "application/json"
-    else:
-        extra["files"] = files  # requests sets the multipart Content-Type itself
-    try:
-        resp = requests.request(method, f"{API}{path}", headers=headers,
-                                params=params, json=body, timeout=timeout, **extra)
-    except requests.RequestException as exc:
-        # Some requests errors quote header values; never let the token reach tool output.
-        detail = f"{type(exc).__name__}: {exc}"
-        for form in {token, repr(token)[1:-1]}:
-            detail = detail.replace(form, "[token]")
-        return 0, {"error": "network", "detail": detail}
-    _last_headers.clear()
-    _last_headers.update({str(k).lower(): v for k, v in dict(resp.headers or {}).items()})
-    try:
-        return resp.status_code, resp.json()
-    except ValueError:
-        return resp.status_code, {"error": "invalid_json", "body": resp.text[:200]}
-
-
-def _team_id() -> str:
-    """Workspace id for custom task ids: CLICKUP_TEAM_ID, else the token's only workspace."""
-    known = _known_team_id()
-    if known:
-        return known
-    status, data = _api("GET", "/team")
-    if status != 200:
-        raise ValueError(data.get("detail") or data.get("err") or f"workspace lookup failed ({status})")
-    return _team_id_from(data)
-
-
-def _known_team_id() -> str | None:
-    """The workspace id from the cache or CLICKUP_TEAM_ID, without calling the API."""
-    global _team_id_cache
-    if _team_id_cache:
-        return _team_id_cache
-    env_id = os.getenv("CLICKUP_TEAM_ID", "").strip()
-    if env_id:
-        _team_id_cache = env_id
-    return _team_id_cache
-
-
-def _team_id_from(data: dict) -> str:
-    """Pick the workspace from a GET /team payload: only when the token sees exactly one."""
-    global _team_id_cache
-    teams = data.get("teams", [])
-    if len(teams) != 1:
-        raise ValueError(
-            "A workspace id is needed: set CLICKUP_TEAM_ID "
-            f"(token sees {len(teams)} workspaces)"
-        )
-    _team_id_cache = str(teams[0]["id"])
-    return _team_id_cache
-
-
-def _task_path(task_id: str) -> tuple[str, dict[str, str]]:
-    """Custom ids (ABC-123) need custom_task_ids + team_id query params; short ids don't."""
-    tid = task_id.strip()
-    if CUSTOM_ID_RE.match(tid):
-        return (f"/task/{urllib.parse.quote(tid.upper())}",
-                {"custom_task_ids": "true", "team_id": _team_id()})
-    if SHORT_ID_RE.match(tid):
-        return f"/task/{tid}", {}
-    raise ValueError(
-        f"Unrecognised task id '{task_id}': use a custom id (ABC-123) or a short id (86abc1xyz)"
-    )
 
 
 def _points_of(data: dict) -> float | None:
@@ -213,24 +77,6 @@ def _points_error(points) -> str | None:
     return None
 
 
-def _err(status: int, data: dict) -> str:
-    detail = data.get("detail") or data.get("err")
-    return json.dumps({"error": data.get("error") or data.get("ECODE") or "unknown", "status": status,
-                       **({"detail": detail} if detail else {})}, ensure_ascii=False)
-
-
-def _read_task(task_id: str) -> tuple[str, dict]:
-    """GET the task; returns (error_json_or_empty, data)."""
-    try:
-        path, params = _task_path(task_id)
-    except ValueError as exc:
-        return json.dumps({"error": str(exc)}), {}
-    status, data = _api("GET", path, params=params)
-    if status != 200 or data.get("err"):
-        return _err(status, data), {}
-    return "", data
-
-
 @toolset("points")
 def set_sprint_points(task_id: str, points: Annotated[float, Field(strict=True)]) -> str:
     """Set Sprint Points (ClickUp's native points estimate) on a task, then read it back to verify.
@@ -241,13 +87,13 @@ def set_sprint_points(task_id: str, points: Annotated[float, Field(strict=True)]
     if points_error:
         return json.dumps({"error": points_error})
     try:
-        path, params = _task_path(task_id)
+        path, params = core._task_path(task_id)
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
-    status, data = _api_retry("PUT", path, params=params, body={"points": points})
+    status, data = core._api_retry("PUT", path, params=params, body={"points": points})
     if status != 200 or data.get("err"):
-        return _err(status, data)
-    read_err, read_data = _read_task(task_id)
+        return core._err(status, data)
+    read_err, read_data = core._read_task(task_id)
     if read_err:
         return json.dumps({"ok": True, "write_status": status, "read_back_error": json.loads(read_err)})
     current = _points_of(read_data)
@@ -263,7 +109,7 @@ def set_sprint_points(task_id: str, points: Annotated[float, Field(strict=True)]
 @toolset("points")
 def get_sprint_points(task_id: str) -> str:
     """Read Sprint Points and status for a task without writing. Custom id or short id."""
-    read_err, read_data = _read_task(task_id)
+    read_err, read_data = core._read_task(task_id)
     if read_err:
         return read_err
     return json.dumps(
@@ -278,32 +124,11 @@ def get_sprint_points(task_id: str) -> str:
 
 BULK_MAX_ITEMS = 20        # about 26 s per call: stays inside typical MCP client tool timeouts
 BULK_ITEM_INTERVAL = 1.3   # seconds per item (one PUT + one GET): about 92 req/min, under 100
-RATE_LIMIT_MAX_WAIT = 30.0
-
-
-def _rate_limit_wait() -> float:
-    """Seconds until X-RateLimit-Reset (a unix timestamp) from the last response."""
-    reset = _last_headers.get("x-ratelimit-reset")
-    try:
-        wait = float(reset) - time.time()
-    except (TypeError, ValueError):
-        wait = RATE_LIMIT_MAX_WAIT
-    return min(max(wait, 1.0), RATE_LIMIT_MAX_WAIT)
 
 
 def _dedup_key(tid: str) -> str:
     """Custom ids are case-insensitive (abc-1 is ABC-1); short ids are sent exactly as given."""
-    return tid.upper() if CUSTOM_ID_RE.match(tid) else tid
-
-
-def _api_retry(method: str, path: str, params: dict[str, str] | None = None,
-               body: dict | None = None) -> tuple[int, dict]:
-    """_api, but on HTTP 429 wait for the rate-limit reset and retry once."""
-    status, data = _api(method, path, params=params, body=body)
-    if status == 429:
-        time.sleep(_rate_limit_wait())
-        status, data = _api(method, path, params=params, body=body)
-    return status, data
+    return tid.upper() if core.CUSTOM_ID_RE.match(tid) else tid
 
 
 @toolset("points")
@@ -326,7 +151,7 @@ def set_sprint_points_bulk(items: list[dict[str, Any]]) -> str:
         task_id = item.get("task_id")
         tid = task_id.strip() if isinstance(task_id, str) else ""
         problems = []
-        if not (CUSTOM_ID_RE.match(tid) or SHORT_ID_RE.match(tid)):
+        if not (core.CUSTOM_ID_RE.match(tid) or core.SHORT_ID_RE.match(tid)):
             problems.append("task_id must be a custom id (ABC-123) or a short id (86abc1xyz)")
         elif _dedup_key(tid) in seen:
             problems.append("duplicate task_id")
@@ -350,7 +175,7 @@ def set_sprint_points_bulk(items: list[dict[str, Any]]) -> str:
         result: dict[str, Any] = {"task": task_id, "requested": points, "points": None,
                                   "verified": False}
         results.append(result)
-        skip = stop_reason or (lookup_failed and CUSTOM_ID_RE.match(task_id))
+        skip = stop_reason or (lookup_failed and core.CUSTOM_ID_RE.match(task_id))
         if skip:
             result["error"] = {"error": "not_attempted", "stage": "skipped",
                                "detail": stop_reason or "workspace lookup failed"}
@@ -361,7 +186,7 @@ def set_sprint_points_bulk(items: list[dict[str, Any]]) -> str:
                 time.sleep(pause)
         last_start = time.monotonic()
         try:
-            path, params = _task_path(task_id)
+            path, params = core._task_path(task_id)
         except ValueError as exc:
             # Only a failed workspace lookup gets here (ids were validated). It would fail the
             # same way for every remaining custom id, but short ids need no workspace.
@@ -369,11 +194,11 @@ def set_sprint_points_bulk(items: list[dict[str, Any]]) -> str:
             lookup_failed = True
             continue
         for stage, method, body in (("write", "PUT", {"points": points}), ("read_back", "GET", None)):
-            status, data = _api_retry(method, path, params=params, body=body)
+            status, data = core._api_retry(method, path, params=params, body=body)
             if status != 200 or data.get("err"):
                 if status == 429:
                     stop_reason = "rate limit still reached"
-                result["error"] = {**json.loads(_err(status, data)), "stage": stage}
+                result["error"] = {**json.loads(core._err(status, data)), "stage": stage}
                 break
         if "error" in result:
             continue
@@ -438,7 +263,7 @@ def _find_checklist(checklists: list[dict], checklist_id: str) -> dict | None:
 def get_checklists(task_id: str) -> str:
     """List a task's checklists with their items and resolved state. Read-only.
     task_id: custom id (ABC-123) or short id."""
-    read_err, read_data = _read_task(task_id)
+    read_err, read_data = core._read_task(task_id)
     if read_err:
         return read_err
     return json.dumps(
@@ -460,27 +285,27 @@ def create_checklist(task_id: str, name: str, items: list[str] | None = None) ->
     if any(not i for i in items):
         return json.dumps({"error": "item names must not be empty"})
     try:
-        path, params = _task_path(task_id)
+        path, params = core._task_path(task_id)
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
-    status, data = _api("POST", f"{path}/checklist", params=params, body={"name": name})
+    status, data = core._api("POST", f"{path}/checklist", params=params, body={"name": name})
     checklist_id = str((data.get("checklist") or {}).get("id") or "").lower() or None
     if status != 200 or data.get("err") or not checklist_id:
-        return _err(status, data)
+        return core._err(status, data)
 
     item_ids: list[str] = []
     for item in items:
         before = {str(i.get("id")).lower() for i in (data.get("checklist") or {}).get("items") or []}
-        status, data = _api("POST", f"/checklist/{checklist_id}/checklist_item", body={"name": item})
+        status, data = core._api("POST", f"/checklist/{checklist_id}/checklist_item", body={"name": item})
         if status != 200 or data.get("err"):
             return json.dumps({"ok": False, "checklist_id": checklist_id, "item_ids": item_ids,
-                               "failed_item": item, **json.loads(_err(status, data))},
+                               "failed_item": item, **json.loads(core._err(status, data))},
                               ensure_ascii=False)
         added = [i for i in (data.get("checklist") or {}).get("items") or []
                  if str(i.get("id")).lower() not in before and i.get("name") == item]
         item_ids.append(str(added[-1]["id"]).lower() if added else None)
 
-    read_err, read_data = _read_task(task_id)
+    read_err, read_data = core._read_task(task_id)
     if read_err:
         return json.dumps({"ok": True, "checklist_id": checklist_id, "item_ids": item_ids,
                            "write_status": status, "read_back_error": json.loads(read_err)},
@@ -503,7 +328,7 @@ def _not_on_task(task_id: str, checklist_id: str, item_id: str | None = None,
     """Before an update or delete: confirm the checklist (and item) are on task_id. Returns an
     error JSON string, or "" when they are. Stops a wrong task_id from changing data and then
     reading back as if nothing happened (or, for deletes, as "deleted")."""
-    read_err, read_data = _read_task(task_id)
+    read_err, read_data = core._read_task(task_id)
     if read_err:
         return read_err
     checklist = _find_checklist(_checklists_of(read_data), checklist_id)
@@ -540,14 +365,14 @@ def update_checklist_item(checklist_id: str, item_id: str,
         mismatch = _not_on_task(task_id, cid, iid, action="updated")
         if mismatch:
             return mismatch
-    status, data = _api("PUT", f"/checklist/{cid}/checklist_item/{iid}", body=body)
+    status, data = core._api("PUT", f"/checklist/{cid}/checklist_item/{iid}", body=body)
     if status != 200 or data.get("err"):
-        return _err(status, data)
+        return core._err(status, data)
 
     checklist = (_checklists_of({"checklists": [data.get("checklist") or {}]}) or [None])[0]
     source = "update_response"
     if task_id:
-        read_err, read_data = _read_task(task_id)
+        read_err, read_data = core._read_task(task_id)
         if read_err:
             return json.dumps({"ok": True, "write_status": status,
                                "read_back_error": json.loads(read_err)})
@@ -576,12 +401,12 @@ def delete_checklist_item(checklist_id: str, item_id: str, task_id: str | None =
         mismatch = _not_on_task(task_id, cid, iid)
         if mismatch:
             return mismatch
-    status, data = _api("DELETE", f"/checklist/{cid}/checklist_item/{iid}")
+    status, data = core._api("DELETE", f"/checklist/{cid}/checklist_item/{iid}")
     if status != 200 or data.get("err"):
-        return _err(status, data)
+        return core._err(status, data)
     if not task_id:
         return json.dumps({"ok": True, "checklist_id": cid, "item_id": iid, "verified": None})
-    read_err, read_data = _read_task(task_id)
+    read_err, read_data = core._read_task(task_id)
     if read_err:
         return json.dumps({"ok": True, "write_status": status,
                            "read_back_error": json.loads(read_err)})
@@ -604,12 +429,12 @@ def delete_checklist(checklist_id: str, task_id: str | None = None) -> str:
         mismatch = _not_on_task(task_id, cid)
         if mismatch:
             return mismatch
-    status, data = _api("DELETE", f"/checklist/{cid}")
+    status, data = core._api("DELETE", f"/checklist/{cid}")
     if status != 200 or data.get("err"):
-        return _err(status, data)
+        return core._err(status, data)
     if not task_id:
         return json.dumps({"ok": True, "checklist_id": cid, "verified": None})
-    read_err, read_data = _read_task(task_id)
+    read_err, read_data = core._read_task(task_id)
     if read_err:
         return json.dumps({"ok": True, "write_status": status,
                            "read_back_error": json.loads(read_err)})
@@ -647,14 +472,14 @@ class _ApiError(Exception):
 def _workspace_members() -> list[dict]:
     """Members of the configured workspace, cached in-process for MEMBER_CACHE_TTL seconds.
     One GET /team serves both the member list and, when needed, the workspace id."""
-    team_id = _known_team_id()
+    team_id = core._known_team_id()
     cached = _member_cache.get(team_id) if team_id else None
     if cached and time.monotonic() - cached[0] < MEMBER_CACHE_TTL:
         return cached[1]
-    status, data = _api("GET", "/team")
+    status, data = core._api("GET", "/team")
     if status != 200 or data.get("err"):
         raise _ApiError(status, data)
-    team_id = team_id or _team_id_from(data)
+    team_id = team_id or core._team_id_from(data)
     team = next((t for t in data.get("teams", []) if str(t.get("id")) == team_id), None)
     if team is None:
         raise ValueError(f"Workspace {team_id} is not visible to this token")
@@ -723,7 +548,7 @@ def find_member(query: str, limit: Annotated[int, Field(strict=True)] = 5) -> st
     try:
         members = _workspace_members()
     except _ApiError as exc:
-        return _err(exc.status, exc.data)
+        return core._err(exc.status, exc.data)
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
     scored = []
@@ -779,7 +604,7 @@ def get_custom_fields(task_id: str) -> str:
     selected option. Use it to find the field_id and option names for set_custom_field and
     clear_custom_field.
     task_id: custom id (ABC-123) or short id."""
-    read_err, read_data = _read_task(task_id)
+    read_err, read_data = core._read_task(task_id)
     if read_err:
         return read_err
     fields = []
@@ -811,10 +636,10 @@ def clear_custom_field(task_id: str, field_id: str) -> str:
     if not FIELD_ID_RE.match(fid):
         return json.dumps({"error": f"field_id must be a custom field uuid, got '{field_id}'"})
     try:
-        path, params = _task_path(task_id)
+        path, params = core._task_path(task_id)
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
-    read_err, before = _read_task(task_id)
+    read_err, before = core._read_task(task_id)
     if read_err:
         return read_err
     field = _find_field(before, fid)
@@ -831,11 +656,11 @@ def clear_custom_field(task_id: str, field_id: str) -> str:
         result.update({"value": previous, "verified": True, "detail": "already empty; nothing sent"})
         return json.dumps(result, ensure_ascii=False)
 
-    status, data = _api("DELETE", f"{path}/field/{fid}", params=params)
+    status, data = core._api("DELETE", f"{path}/field/{fid}", params=params)
     if status != 200 or data.get("err"):
-        return json.dumps({**json.loads(_err(status, data)), "task": task, "field_id": fid},
+        return json.dumps({**json.loads(core._err(status, data)), "task": task, "field_id": fid},
                           ensure_ascii=False)
-    read_err, after = _read_task(task_id)
+    read_err, after = core._read_task(task_id)
     if read_err:
         result.update({"write_status": status, "read_back_error": json.loads(read_err)})
         return json.dumps(result, ensure_ascii=False)
@@ -944,10 +769,10 @@ def set_custom_field(task_id: str, field_id: str,
     if not FIELD_ID_RE.match(fid):
         return json.dumps({"error": f"field_id must be a custom field uuid, got '{field_id}'"})
     try:
-        path, params = _task_path(task_id)
+        path, params = core._task_path(task_id)
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
-    read_err, before = _read_task(task_id)
+    read_err, before = core._read_task(task_id)
     if read_err:
         return read_err
     field = _find_field(before, fid)
@@ -968,11 +793,11 @@ def set_custom_field(task_id: str, field_id: str,
         result.update({"value": previous, "verified": True, "detail": "already set; nothing sent"})
         return json.dumps(result, ensure_ascii=False)
 
-    status, data = _api("POST", f"{path}/field/{fid}", params=params, body={"value": payload})
+    status, data = core._api("POST", f"{path}/field/{fid}", params=params, body={"value": payload})
     if status != 200 or data.get("err"):
-        return json.dumps({**json.loads(_err(status, data)), "task": task, "field_id": fid},
+        return json.dumps({**json.loads(core._err(status, data)), "task": task, "field_id": fid},
                           ensure_ascii=False)
-    read_err, after = _read_task(task_id)
+    read_err, after = core._read_task(task_id)
     if read_err:
         result.update({"write_status": status, "read_back_error": json.loads(read_err)})
         return json.dumps(result, ensure_ascii=False)
@@ -1000,7 +825,7 @@ def get_task_lists(task_id: str) -> str:
     Read-only. A task added to a second list (for example a sprint list) keeps its home list;
     ClickUp returns the home list and the other lists separately, and this tool merges them so
     you can see every list in one call. task_id: custom id (ABC-123) or short id."""
-    read_err, data = _read_task(task_id)
+    read_err, data = core._read_task(task_id)
     if read_err:
         return read_err
     home = _list_ref(data.get("list"))
@@ -1015,6 +840,7 @@ def get_task_lists(task_id: str) -> str:
          "other_lists": others, "list_count": len(seen)},
         ensure_ascii=False,
     )
+
 # --- Attachments -----------------------------------------------------------
 
 UPLOAD_MAX_BYTES = 1024 ** 3  # read into memory; requests copies it into the body (~2x peak)
@@ -1105,23 +931,23 @@ def upload_attachment(task_id: str, path: str, filename: str | None = None) -> s
     if "/" in name or "\\" in name:
         return json.dumps({"error": "filename must not contain a path separator"})
     try:
-        task_path, params = _task_path(task_id)
+        task_path, params = core._task_path(task_id)
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
     content, problem = _read_checked(real, checked)
     if problem:
         return json.dumps({"error": problem})
-    status, data = _api("POST", f"{task_path}/attachment", params=params,
+    status, data = core._api("POST", f"{task_path}/attachment", params=params,
                         files={"attachment": (name, content)}, timeout=UPLOAD_TIMEOUT)
     if status != 200 or data.get("err"):
-        return _err(status, data)
+        return core._err(status, data)
     if not data.get("id"):
         return json.dumps({"error": "no_attachment_id", "status": status,
                            "detail": "ClickUp answered without an attachment id; the upload may "
                                      "have landed, check the task before retrying"})
     result = {"ok": True, "attachment_id": data["id"], "title": _safe_name(data.get("title") or name),
               "url": data.get("url"), "size_bytes": len(content)}
-    read_err, read_data = _read_task(task_id)
+    read_err, read_data = core._read_task(task_id)
     if read_err:
         result.update({"write_status": status, "read_back_error": json.loads(read_err)})
         return json.dumps(result, ensure_ascii=False)
@@ -1144,7 +970,7 @@ def _user_tz() -> ZoneInfo:
     """The token owner's ClickUp timezone (GET /user), cached; UTC if it cannot be read."""
     global _user_tz_cache
     if _user_tz_cache is None:
-        status, data = _api("GET", "/user")
+        status, data = core._api("GET", "/user")
         name = (data.get("user") or {}).get("timezone") if status == 200 else None
         try:
             _user_tz_cache = ZoneInfo(name) if name else ZoneInfo("UTC")
@@ -1181,10 +1007,10 @@ def _list_dates(list_id: str) -> tuple[str, dict[str, dict]]:
     for every task on the list, closed tasks, subtasks and tasks added from other lists included."""
     tasks: dict[str, dict] = {}
     for page in range(LIST_PAGE_LIMIT):
-        status, data = _api_retry("GET", f"/list/{list_id}/task", params={
+        status, data = core._api_retry("GET", f"/list/{list_id}/task", params={
             "include_closed": "true", "subtasks": "true", "include_timl": "true", "page": str(page)})
         if status != 200 or data.get("err"):
-            return _err(status, data), {}
+            return core._err(status, data), {}
         for t in data.get("tasks") or []:
             tid = str(t.get("id"))
             tasks[tid] = {
@@ -1256,10 +1082,10 @@ def set_task_dates(task_id: str, start_date: str | None = None, due_date: str | 
                 return json.dumps({"error": problem})
             days[field] = day
     try:
-        path, params = _task_path(task_id)
+        path, params = core._task_path(task_id)
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
-    read_err, task = _read_task(task_id)
+    read_err, task = core._read_task(task_id)
     if read_err:
         return read_err
     tz = _user_tz()
@@ -1288,14 +1114,14 @@ def set_task_dates(task_id: str, start_date: str | None = None, due_date: str | 
     for field in days:
         body[f"{field}_date"] = _day_ms(days[field], tz) if days[field] else None
         body[f"{field}_date_time"] = False
-    status, data = _api_retry("PUT", path, params=params, body=body)
+    status, data = core._api_retry("PUT", path, params=params, body=body)
     if status != 200 or data.get("err"):
-        return _err(status, data)
+        return core._err(status, data)
 
     result = {"ok": True, "task": name, "timezone": str(tz)}
-    status, after_task = _api_retry("GET", path, params=params)
+    status, after_task = core._api_retry("GET", path, params=params)
     if status != 200 or after_task.get("err"):
-        result["read_back_error"] = json.loads(_err(status, after_task))
+        result["read_back_error"] = json.loads(core._err(status, after_task))
     else:
         result["start_date"] = _ms_day(after_task.get("start_date"), tz)
         result["due_date"] = _ms_day(after_task.get("due_date"), tz)
@@ -1329,7 +1155,7 @@ def set_task_dates(task_id: str, start_date: str | None = None, due_date: str | 
         if not todo:
             break
         tid = _most_upstream(todo, before)
-        status, data = _api_retry("PUT", f"/task/{tid}", body=_restore_body(before[tid], now[tid]))
+        status, data = core._api_retry("PUT", f"/task/{tid}", body=_restore_body(before[tid], now[tid]))
         if status != 200 or data.get("err"):
             failed.append(tid)
         elif (before[tid]["custom_id"] or tid) not in restored:
@@ -1419,7 +1245,7 @@ def create_task_comment(task_id: str, text: str,
         return json.dumps({"error": "a mention must be <@user_id> with a numeric user id of up to "
                                     "15 digits; other text in the form <@...> is not allowed"})
     try:
-        path, params = _task_path(task_id)
+        path, params = core._task_path(task_id)
     except ValueError as exc:
         return json.dumps({"error": str(exc)})
     wanted = {int(m) for m in MENTION_RE.findall(text)}
@@ -1431,7 +1257,7 @@ def create_task_comment(task_id: str, text: str,
                 _member_cache.clear()
                 names = _member_names()
         except _ApiError as exc:
-            return _err(exc.status, exc.data)
+            return core._err(exc.status, exc.data)
         except ValueError as exc:
             return json.dumps({"error": str(exc)})
         unknown = sorted(wanted - set(names))
@@ -1440,17 +1266,17 @@ def create_task_comment(task_id: str, text: str,
                                         "posted (find_member gives the ids)", "user_ids": unknown})
     blocks, mentions = _comment_blocks(text, names)
     body = {"comment": blocks, "notify_all": notify_all}
-    status, data = _api("POST", f"{path}/comment", params=params, body=body)
+    status, data = core._api("POST", f"{path}/comment", params=params, body=body)
     if status != 200 or data.get("err"):
-        return _err(status, data)
+        return core._err(status, data)
     comment_id = str(data.get("id") or "")
     result = {"ok": True, "comment_id": comment_id or None, "mentions": mentions}
     if not comment_id:
         result.update({"verified": False, "detail": "ClickUp answered without a comment id"})
         return json.dumps(result, ensure_ascii=False)
-    status, read = _api_retry("GET", f"{path}/comment", params=params)
+    status, read = core._api_retry("GET", f"{path}/comment", params=params)
     if status != 200 or read.get("err"):
-        result["read_back_error"] = json.loads(_err(status, read))
+        result["read_back_error"] = json.loads(core._err(status, read))
         return json.dumps(result, ensure_ascii=False)
     posted = next((c for c in read.get("comments") or []
                    if isinstance(c, dict) and str(c.get("id")) == comment_id), None)

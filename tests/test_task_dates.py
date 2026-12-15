@@ -12,6 +12,7 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
 import server
+from clickup_mcp_plus import core
 
 BKK = ZoneInfo("Asia/Bangkok")
 DAY = 86_400_000
@@ -89,7 +90,7 @@ def no_sleep(monkeypatch):
 
 
 def install(monkeypatch, fake):
-    monkeypatch.setattr(server, "_api", fake)
+    monkeypatch.setattr(core, "_api", fake)
     return fake
 
 
@@ -139,7 +140,7 @@ def test_restore_without_cascade_in_the_restore_writes_each_task(monkeypatch, no
         fake.cascade = path.startswith(f"/task/{A}")
         return real_call(method, path, params, body)
 
-    monkeypatch.setattr(server, "_api", cascade_only_on_target)
+    monkeypatch.setattr(core, "_api", cascade_only_on_target)
     out = run(A, start_date="2026-12-02")
     assert out["guard"]["restored"] == ["ABC-2", "ABC-3"] and out["guard"]["still_moved"] == []
 
@@ -171,7 +172,7 @@ def test_clear_a_date(monkeypatch, no_sleep):
 def test_snapshot_failure_writes_nothing(monkeypatch, no_sleep):
     fake = install(monkeypatch, FakeClickUp(CHAIN, DEPS))
     real_call = fake.__call__
-    monkeypatch.setattr(server, "_api", lambda m, p, params=None, body=None, **k: (
+    monkeypatch.setattr(core, "_api", lambda m, p, params=None, body=None, **k: (
         (403, {"err": "No access", "ECODE": "ACCESS_1"}) if p == "/list/L1/task" else
         real_call(m, p, params, body)))
     out = run(A, due_date="2026-12-08")
@@ -210,12 +211,12 @@ def test_invalid_input_writes_nothing(monkeypatch, no_sleep, kw, message):
 
 
 def test_bad_timezone_falls_back_to_utc(monkeypatch):
-    monkeypatch.setattr(server, "_api", lambda *a, **k: (200, {"user": {"timezone": "Mars/Base"}}))
+    monkeypatch.setattr(core, "_api", lambda *a, **k: (200, {"user": {"timezone": "Mars/Base"}}))
     assert str(server._user_tz()) == "UTC"
 
 
 def test_restore_cascade_must_be_a_boolean(monkeypatch):
-    monkeypatch.setattr(server, "_api", lambda *a, **k: pytest.fail("must not call the API"))
+    monkeypatch.setattr(core, "_api", lambda *a, **k: pytest.fail("must not call the API"))
     with pytest.raises(ToolError):
         asyncio.run(server.mcp.call_tool("set_task_dates", {
             "task_id": A, "due_date": "2026-12-08", "restore_cascade": "no"}))
@@ -279,7 +280,7 @@ def test_reread_failure_after_restore_is_unverified_not_still_moved(monkeypatch,
                 return 0, {"error": "network", "detail": "ConnectionError: reset"}
         return real_call(method, path, params, body)
 
-    monkeypatch.setattr(server, "_api", flaky)
+    monkeypatch.setattr(core, "_api", flaky)
     guard = run(A, due_date="2026-12-08")["guard"]
     assert "still_moved" not in guard and guard["error"]["error"] == "network"
     assert guard["warning"].startswith("could not re-read")
@@ -296,7 +297,7 @@ def test_target_read_back_failure_keeps_ok(monkeypatch, no_sleep):
                 return 0, {"error": "network", "detail": "ConnectionError: reset"}
         return real_call(method, path, params, body)
 
-    monkeypatch.setattr(server, "_api", flaky)
+    monkeypatch.setattr(core, "_api", flaky)
     out = run(X, due_date="2026-12-22", restore_cascade=False)
     assert out["ok"] is True and "verified" not in out and out["read_back_error"]["error"] == "network"
 
@@ -318,6 +319,6 @@ def test_target_read_back_retries_a_rate_limit(monkeypatch, no_sleep):
                 return 429, {"err": "Rate limit reached", "ECODE": "APP_002"}
         return real_call(method, path, params, body)
 
-    monkeypatch.setattr(server, "_api", limited)
+    monkeypatch.setattr(core, "_api", limited)
     out = run(X, due_date="2026-12-22", restore_cascade=False)
     assert out["verified"] is True and len(gets) == 3

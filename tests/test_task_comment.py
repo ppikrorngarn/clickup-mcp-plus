@@ -7,6 +7,7 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
 import server
+from clickup_mcp_plus import core
 
 PATH = "/task/86abc1xyz/comment"
 NAMES = {1: "One", 2: "Two", 3: "Three", 42: "Minh"}
@@ -135,7 +136,7 @@ def test_non_ascii_text_is_not_escaped(fake_api):
 
 
 def test_notify_all_must_be_boolean(monkeypatch):
-    monkeypatch.setattr(server, "_api", lambda *a, **k: pytest.fail("must not call the API"))
+    monkeypatch.setattr(core, "_api", lambda *a, **k: pytest.fail("must not call the API"))
     with pytest.raises(ToolError):
         asyncio.run(server.mcp.call_tool("create_task_comment", {
             "task_id": "86abc1xyz", "text": "x", "notify_all": "yes"}))

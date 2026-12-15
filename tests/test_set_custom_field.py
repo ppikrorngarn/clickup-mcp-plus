@@ -6,6 +6,7 @@ import json
 import pytest
 
 import server
+from clickup_mcp_plus import core
 
 DD = "11111111-2222-3333-4444-555555555555"
 LB = "22222222-3333-4444-5555-666666666666"
@@ -53,8 +54,8 @@ def api(monkeypatch):
         calls.append((method, path, params, body))
         return responses.pop(0)
 
-    monkeypatch.setattr(server, "_api", _api)
-    monkeypatch.setattr(server, "_team_id", lambda: "123")
+    monkeypatch.setattr(core, "_api", _api)
+    monkeypatch.setattr(core, "_team_id", lambda: "123")
     return calls, responses
 
 

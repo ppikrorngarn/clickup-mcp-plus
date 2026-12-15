@@ -5,6 +5,7 @@ import json
 import pytest
 
 import server
+from clickup_mcp_plus import core
 
 FIELD = "11111111-2222-3333-4444-555555555555"
 OTHER = "66666666-7777-8888-9999-000000000000"
@@ -37,8 +38,8 @@ def scripted_api(monkeypatch):
         calls.append((method, path, params, body))
         return responses.pop(0)
 
-    monkeypatch.setattr(server, "_api", _api)
-    monkeypatch.setattr(server, "_team_id", lambda: "123")
+    monkeypatch.setattr(core, "_api", _api)
+    monkeypatch.setattr(core, "_team_id", lambda: "123")
     return calls, responses
 
 

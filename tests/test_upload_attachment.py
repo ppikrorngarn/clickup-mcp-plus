@@ -6,6 +6,7 @@ import os
 import pytest
 
 import server
+from clickup_mcp_plus import core
 
 UP = {"id": "att-1.txt", "title": "proof.txt", "url": "https://files.example/att-1.txt"}
 
@@ -33,7 +34,7 @@ def api(monkeypatch):
         calls.append((method, path, params, sent, timeout))
         return responses[method]
 
-    monkeypatch.setattr(server, "_api", _api)
+    monkeypatch.setattr(core, "_api", _api)
     return calls, responses
 
 
@@ -163,8 +164,8 @@ def test_api_sends_multipart_without_json_content_type(monkeypatch):
         return Resp()
 
     monkeypatch.setenv("CLICKUP_API_TOKEN", "pk_test")
-    monkeypatch.setattr(server.requests, "request", request)
-    server._api("POST", "/task/x/attachment", files={"attachment": ("a.txt", b"x")}, timeout=(1, 2))
+    monkeypatch.setattr(core.requests, "request", request)
+    core._api("POST", "/task/x/attachment", files={"attachment": ("a.txt", b"x")}, timeout=(1, 2))
     assert "Content-Type" not in seen["headers"] and seen["headers"]["Authorization"] == "pk_test"
     assert seen["files"] == {"attachment": ("a.txt", b"x")} and seen["timeout"] == (1, 2)
 
