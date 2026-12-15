@@ -3,6 +3,7 @@ import json
 import pytest
 
 import server
+from clickup_mcp_plus import core
 
 
 class FakeApi:
@@ -35,10 +36,10 @@ class FakeApi:
 def fake(monkeypatch):
     sleeps = []
     monkeypatch.setattr(server.time, "sleep", lambda s: sleeps.append(s))
-    monkeypatch.setattr(server, "_team_id_cache", "1234567")
+    monkeypatch.setattr(core, "_team_id_cache", "1234567")
     api = FakeApi(points={"ABC-1": 1.0, "ABC-2": 2.0})
     api.sleeps = sleeps
-    monkeypatch.setattr(server, "_api", api)
+    monkeypatch.setattr(core, "_api", api)
     return api
 
 
@@ -137,7 +138,7 @@ def test_unverified_read_back(fake, monkeypatch):
             data["points"] = 1.0
         return status, data
 
-    monkeypatch.setattr(server, "_api", stale)
+    monkeypatch.setattr(core, "_api", stale)
     out = run([{"task_id": "ABC-1", "points": 8}])
     assert out["summary"]["ok"] is False
     assert out["results"][0]["verified"] is False
@@ -147,7 +148,7 @@ def test_unverified_read_back(fake, monkeypatch):
 def test_429_waits_for_reset_and_retries_once(fake, monkeypatch):
     fake.rate_limit_puts = 1
     monkeypatch.setattr(server.time, "time", lambda: 1000.0)
-    server._last_headers.update({"x-ratelimit-reset": "1007"})
+    core._last_headers.update({"x-ratelimit-reset": "1007"})
     out = run([{"task_id": "ABC-1", "points": 3}])
     assert out["summary"]["ok"] is True
     assert [c[0] for c in fake.calls] == ["PUT", "PUT", "GET"]
@@ -163,7 +164,7 @@ def test_429_twice_stops_remaining_items(fake):
                                           "detail": "rate limit still reached"}
     assert [c[0] for c in fake.calls] == ["PUT", "PUT"]
     # no reset header: falls back to the capped wait
-    assert fake.sleeps[0] == server.RATE_LIMIT_MAX_WAIT
+    assert fake.sleeps[0] == core.RATE_LIMIT_MAX_WAIT
 
 
 def test_api_records_rate_limit_headers(monkeypatch):
@@ -175,11 +176,11 @@ def test_api_records_rate_limit_headers(monkeypatch):
             return {"err": "Rate limit reached"}
 
     monkeypatch.setenv("CLICKUP_API_TOKEN", "pk_test")
-    monkeypatch.setattr(server.requests, "request", lambda *a, **k: Resp())
+    monkeypatch.setattr(core.requests, "request", lambda *a, **k: Resp())
     monkeypatch.setattr(server.time, "time", lambda: 1990.0)
     status, _ = server._api("PUT", "/task/86abc1xyz", body={"points": 1})
     assert status == 429
-    assert server._rate_limit_wait() == 10.0
+    assert core._rate_limit_wait() == 10.0
 
 
 def test_single_set_sprint_points_unchanged(fake):
@@ -229,8 +230,8 @@ def test_item_with_two_problems_gets_one_entry(fake):
 def test_rate_limit_wait_clamps(monkeypatch, reset, expected):
     monkeypatch.setattr(server.time, "time", lambda: 1000.0)
     if reset is not None:
-        server._last_headers["x-ratelimit-reset"] = reset
-    assert server._rate_limit_wait() == expected
+        core._last_headers["x-ratelimit-reset"] = reset
+    assert core._rate_limit_wait() == expected
 
 
 def test_429_on_read_back_stops_remaining_items(fake, monkeypatch):
@@ -242,7 +243,7 @@ def test_429_on_read_back_stops_remaining_items(fake, monkeypatch):
             return 429, {"err": "Rate limit reached"}
         return real(method, path, params, body)
 
-    monkeypatch.setattr(server, "_api", limited_get)
+    monkeypatch.setattr(core, "_api", limited_get)
     out = run([{"task_id": "ABC-1", "points": 3}, {"task_id": "ABC-2", "points": 5}])
     first, second = out["results"]
     assert first["error"]["status"] == 429 and first["error"]["stage"] == "read_back"
@@ -259,7 +260,7 @@ def test_network_error_is_reported_per_item(fake, monkeypatch):
             return 0, {"error": "network", "detail": "ConnectionError: connection reset"}
         return real(method, path, params, body)
 
-    monkeypatch.setattr(server, "_api", flaky)
+    monkeypatch.setattr(core, "_api", flaky)
     out = run([{"task_id": "ABC-1", "points": 3}, {"task_id": "ABC-2", "points": 5}])
     first, second = out["results"]
     assert first["error"] == {"error": "network", "status": 0, "stage": "write",
@@ -280,7 +281,7 @@ def test_workspace_lookup_failure_stops_remaining_items(fake_api, monkeypatch):
 
 
 def test_network_error_in_workspace_lookup_is_reported(fake, monkeypatch):
-    monkeypatch.setattr(server, "_team_id_cache", None)
+    monkeypatch.setattr(core, "_team_id_cache", None)
     real = fake.__call__
 
     def offline_team(method, path, params=None, body=None):
@@ -288,7 +289,7 @@ def test_network_error_in_workspace_lookup_is_reported(fake, monkeypatch):
             return 0, {"error": "network", "detail": "ConnectionError: connection reset"}
         return real(method, path, params, body)
 
-    monkeypatch.setattr(server, "_api", offline_team)
+    monkeypatch.setattr(core, "_api", offline_team)
     out = run([{"task_id": "86abc1xyz", "points": 3}, {"task_id": "ABC-1", "points": 5},
                {"task_id": "ABC-2", "points": 5}])
     first, second, third = out["results"]
@@ -299,7 +300,7 @@ def test_network_error_in_workspace_lookup_is_reported(fake, monkeypatch):
 
 
 def test_short_ids_still_run_after_a_failed_workspace_lookup(fake, monkeypatch):
-    monkeypatch.setattr(server, "_team_id_cache", None)
+    monkeypatch.setattr(core, "_team_id_cache", None)
     real = fake.__call__
 
     def no_team(method, path, params=None, body=None):
@@ -307,7 +308,7 @@ def test_short_ids_still_run_after_a_failed_workspace_lookup(fake, monkeypatch):
             return 401, {"err": "Token invalid"}
         return real(method, path, params, body)
 
-    monkeypatch.setattr(server, "_api", no_team)
+    monkeypatch.setattr(core, "_api", no_team)
     out = run([{"task_id": "ABC-1", "points": 3}, {"task_id": "86abc1xyz", "points": 2},
                {"task_id": "ABC-2", "points": 5}])
     first, second, third = out["results"]
@@ -335,7 +336,7 @@ def test_rate_limit_header_is_read_in_any_case(monkeypatch, name):
             return {"err": "Rate limit reached"}
 
     monkeypatch.setenv("CLICKUP_API_TOKEN", "pk_test")
-    monkeypatch.setattr(server.requests, "request", lambda *a, **k: Resp())
+    monkeypatch.setattr(core.requests, "request", lambda *a, **k: Resp())
     monkeypatch.setattr(server.time, "time", lambda: 1000.0)
     server._api("PUT", "/task/86abc1xyz", body={"points": 1})
-    assert server._rate_limit_wait() == 7.0
+    assert core._rate_limit_wait() == 7.0

@@ -5,6 +5,7 @@ import json
 import pytest
 
 import server
+from clickup_mcp_plus import core
 
 TEAM_ID = "1000001"
 
@@ -29,9 +30,9 @@ def members_api(monkeypatch):
             {"id": TEAM_ID, "members": [{"user": m} for m in MEMBERS]},
         ]}
 
-    monkeypatch.setattr(server, "_api", _api)
+    monkeypatch.setattr(core, "_api", _api)
     monkeypatch.setenv("CLICKUP_TEAM_ID", TEAM_ID)
-    monkeypatch.setattr(server, "_team_id_cache", None)
+    monkeypatch.setattr(core, "_team_id_cache", None)
     return calls
 
 
@@ -138,16 +139,16 @@ def test_member_list_is_cached(members_api, monkeypatch):
 
 
 def test_api_error_is_reported(monkeypatch):
-    monkeypatch.setattr(server, "_api", lambda *a, **k: (401, {"err": "Token invalid", "ECODE": "OAUTH_025"}))
+    monkeypatch.setattr(core, "_api", lambda *a, **k: (401, {"err": "Token invalid", "ECODE": "OAUTH_025"}))
     monkeypatch.setenv("CLICKUP_TEAM_ID", TEAM_ID)
-    monkeypatch.setattr(server, "_team_id_cache", None)
+    monkeypatch.setattr(core, "_team_id_cache", None)
     out = json.loads(server.find_member("jo"))
     assert out == {"error": "OAUTH_025", "status": 401, "detail": "Token invalid"}
 
 
 def test_unknown_workspace_is_reported(members_api, monkeypatch):
     monkeypatch.setenv("CLICKUP_TEAM_ID", "424242")
-    monkeypatch.setattr(server, "_team_id_cache", None)
+    monkeypatch.setattr(core, "_team_id_cache", None)
     assert "not visible" in json.loads(server.find_member("jo"))["error"]
 
 
@@ -199,7 +200,7 @@ def test_single_workspace_found_with_one_request(fake_api):
     fake_api.on("GET", "/team", (200, {"teams": [{"id": TEAM_ID, "members": EMAIL_MEMBERS}]}))
     assert _find("quinn")["matches"][0]["id"] == 201
     assert fake_api.methods() == ["GET"]
-    assert server._team_id_cache == TEAM_ID
+    assert core._team_id_cache == TEAM_ID
 
 
 def test_several_workspaces_need_team_id(fake_api):

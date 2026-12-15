@@ -5,6 +5,7 @@ import json
 import pytest
 
 import server
+from clickup_mcp_plus import core
 
 TASK = "86abc1xyz"
 OTHER = "86xyz9abc"
@@ -59,7 +60,7 @@ class FakeClickUp:
 @pytest.fixture
 def fake(monkeypatch):
     f = FakeClickUp()
-    monkeypatch.setattr(server, "_api", f)
+    monkeypatch.setattr(core, "_api", f)
     return f
 
 
@@ -91,7 +92,7 @@ def test_full_lifecycle(fake):
 
 
 def test_custom_id_uses_custom_task_id_params(fake, monkeypatch):
-    monkeypatch.setattr(server, "_team_id", lambda: "1234")
+    monkeypatch.setattr(core, "_team_id", lambda: "1234")
     seen = []
 
     def api(method, path, params=None, body=None):
@@ -101,7 +102,7 @@ def test_custom_id_uses_custom_task_id_params(fake, monkeypatch):
         return 200, {"id": TASK, "custom_id": "ABC-123",
                      "checklists": [{"id": CID, "name": "x", "items": []}]}
 
-    monkeypatch.setattr(server, "_api", api)
+    monkeypatch.setattr(core, "_api", api)
     out = json.loads(server.create_checklist("abc-123", "x"))
     assert out["verified"] is True and out["item_ids"] == []
     assert seen[0] == ("POST", "/task/ABC-123/checklist",
@@ -114,7 +115,7 @@ def test_verified_false_when_read_back_misses_checklist(monkeypatch):
             return 200, {"checklist": {"id": CID, "name": "x", "items": []}}
         return 200, {"id": TASK, "checklists": []}
 
-    monkeypatch.setattr(server, "_api", api)
+    monkeypatch.setattr(core, "_api", api)
     assert json.loads(server.create_checklist(TASK, "x"))["verified"] is False
 
 
@@ -125,7 +126,7 @@ def test_delete_without_task_id_is_unverified(fake):
 
 
 def test_api_error_is_reported(monkeypatch):
-    monkeypatch.setattr(server, "_api",
+    monkeypatch.setattr(core, "_api",
                         lambda *a, **k: (401, {"err": "Token invalid", "ECODE": "OAUTH_025"}))
     out = json.loads(server.update_checklist_item(CID, I1, resolved=False))
     assert out["status"] == 401 and out["detail"] == "Token invalid"
@@ -144,7 +145,7 @@ def test_bad_input_never_calls_api(monkeypatch, call):
     def boom(*a, **k):
         raise AssertionError("API must not be called")
 
-    monkeypatch.setattr(server, "_api", boom)
+    monkeypatch.setattr(core, "_api", boom)
     assert "error" in json.loads(call())
 
 

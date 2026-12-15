@@ -10,6 +10,7 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
 import server
+from clickup_mcp_plus import core
 
 
 def call(name, args):
@@ -28,7 +29,7 @@ def points_api(monkeypatch):
             return 200, {}
         return 200, {"id": "86abc1xyz", "points": 3, "status": {"status": "open"}}
 
-    monkeypatch.setattr(server, "_api", _api)
+    monkeypatch.setattr(core, "_api", _api)
     return calls
 
 
@@ -48,7 +49,7 @@ def test_set_sprint_points_accepts_numbers(points_api, points):
 
 @pytest.mark.parametrize("limit", [True, "3", 2.0])
 def test_find_member_rejects_non_integer_limit(monkeypatch, limit):
-    monkeypatch.setattr(server, "_api", lambda *a, **k: pytest.fail("must not call the API"))
+    monkeypatch.setattr(core, "_api", lambda *a, **k: pytest.fail("must not call the API"))
     with pytest.raises(ToolError):
         call("find_member", {"query": "jo", "limit": limit})
 
@@ -64,7 +65,7 @@ def test_write_then_network_error_on_read_back_keeps_the_write(monkeypatch):
             return 200, {}
         return 0, {"error": "network", "detail": "ConnectionError: connection reset"}
 
-    monkeypatch.setattr(server, "_api", _api)
+    monkeypatch.setattr(core, "_api", _api)
     out = call("set_sprint_points", {"task_id": "86abc1xyz", "points": 3})
     assert out["ok"] is True
     assert out["read_back_error"] == {"error": "network", "status": 0,
@@ -79,23 +80,23 @@ def test_write_then_network_error_on_read_back_keeps_the_write(monkeypatch):
 ])
 def test_read_tools_report_network_errors_as_json(monkeypatch, name, args):
     def request(*a, **k):
-        raise server.requests.ConnectionError("connection reset")
+        raise core.requests.ConnectionError("connection reset")
 
     monkeypatch.setenv("CLICKUP_API_TOKEN", "pk_test")
     monkeypatch.setenv("CLICKUP_TEAM_ID", "123")
-    monkeypatch.setattr(server.requests, "request", request)
+    monkeypatch.setattr(core.requests, "request", request)
     out = call(name, args)
     assert out["error"] == "network" and out["status"] == 0
 
 
 def test_null_status_does_not_crash(monkeypatch):
-    monkeypatch.setattr(server, "_api", lambda *a, **k: (200, {"id": "86abc1xyz", "points": 2,
+    monkeypatch.setattr(core, "_api", lambda *a, **k: (200, {"id": "86abc1xyz", "points": 2,
                                                                "status": None}))
     assert call("get_sprint_points", {"task_id": "86abc1xyz"})["status"] == ""
 
 
 def test_set_sprint_points_with_null_status_does_not_crash(monkeypatch):
-    monkeypatch.setattr(server, "_api", lambda m, *a, **k: (200, {}) if m == "PUT" else
+    monkeypatch.setattr(core, "_api", lambda m, *a, **k: (200, {}) if m == "PUT" else
                         (200, {"id": "86abc1xyz", "points": 2, "status": None}))
     out = call("set_sprint_points", {"task_id": "86abc1xyz", "points": 2})
     assert out["status"] == "" and out["verified"] is True
@@ -103,7 +104,7 @@ def test_set_sprint_points_with_null_status_does_not_crash(monkeypatch):
 
 @pytest.mark.parametrize("resolved", ["yes", "no", 1, 0])
 def test_update_checklist_item_rejects_non_boolean_resolved(monkeypatch, resolved):
-    monkeypatch.setattr(server, "_api", lambda *a, **k: pytest.fail("must not call the API"))
+    monkeypatch.setattr(core, "_api", lambda *a, **k: pytest.fail("must not call the API"))
     with pytest.raises(ToolError):
         call("update_checklist_item", {"checklist_id": "aaaaaaaa-1111-2222-3333-444444444444",
                                        "item_id": "bbbbbbbb-1111-2222-3333-444444444444",
