@@ -52,6 +52,19 @@ def test_every_group_has_exactly_its_tools():
     assert {group: {fn.__name__ for fn in fns} for group, fns in server._TOOLSETS.items()} == GROUPS
 
 
+def test_no_duplicate_toolset_entries():
+    for fns in server._TOOLSETS.values():
+        names = [fn.__name__ for fn in fns]
+        assert len(names) == len(set(names)), f"duplicate @toolset entries: {names}"
+
+
+def test_redecorating_a_tool_replaces_instead_of_duplicating():
+    fn = server._TOOLSETS["points"][0]
+    toolsets.toolset("points")(fn)
+    names = [f.__name__ for f in server._TOOLSETS["points"]]
+    assert len(names) == len(set(names))
+
+
 @pytest.mark.parametrize("value", [None, "", "all", "ALL"])
 def test_default_and_all_register_every_group(monkeypatch, capsys, value):
     mod = _reload(monkeypatch, value)
@@ -73,7 +86,7 @@ def test_every_tool_belongs_to_a_toolset(monkeypatch):
 
 
 def test_every_toolset_tool_is_registered(monkeypatch):
-    """Catches a @toolset function defined below the _register_toolsets(...) call."""
+    """Catches a @toolset tool that is not registered when all groups are enabled."""
     mod = _reload(monkeypatch, "all")
     assert _tool_names(mod.mcp) == _all_toolset_tools()
 
