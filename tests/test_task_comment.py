@@ -7,7 +7,7 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
 import server
-from clickup_mcp_plus import core, members as members_mod
+from clickup_mcp_plus import core, members as members_mod, comments
 
 PATH = "/task/86abc1xyz/comment"
 NAMES = {1: "One", 2: "Two", 3: "Three", 42: "Minh"}
@@ -48,8 +48,8 @@ def tag(i):
 
 
 def test_plain_text_and_several_mentions():
-    assert server._comment_blocks("hi", NAMES) == ([{"text": "hi"}], [])
-    blocks, ids = server._comment_blocks("<@1><@2> and\n<@3>", NAMES)
+    assert comments._comment_blocks("hi", NAMES) == ([{"text": "hi"}], [])
+    blocks, ids = comments._comment_blocks("<@1><@2> and\n<@3>", NAMES)
     assert ids == [1, 2, 3]
     assert blocks == [tag(1), tag(2), {"text": " and\n"}, tag(3)]
 
