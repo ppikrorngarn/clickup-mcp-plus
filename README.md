@@ -221,6 +221,12 @@ The dependencies live in the script header at the top of `server.py`, which `uv 
 reads. `requirements.txt` repeats them only so GitHub's dependency graph and Dependabot alerts
 can see them; `tests/test_requirements.py` fails if the two lists differ.
 
+`server.py` is only the entry point: it imports the tool modules, registers the enabled toolsets
+and runs the server. Each toolset lives in its own module under `clickup_mcp_plus/`
+(`points.py`, `checklists.py`, `members.py`, `fields.py`, `lists.py`, `attachments.py`,
+`dates.py`, `comments.py`), sharing the REST helpers in `core.py` and the `@toolset`
+registration machinery in `toolsets.py`.
+
 ```bash
 uv run --no-project --with pytest --with "mcp>=1.22,<2" --with requests pytest -q tests/
 ```
@@ -234,10 +240,12 @@ fake_api.on("GET", "/task/86abc1xyz", (200, {"id": "86abc1xyz", "points": 3}))
 
 ## Adding a tool
 
-Each tool is a small function in `server.py`, marked with `@toolset("<group>")`, that calls
-`_api()`. Define it above the `_register_toolsets(...)` call at the end of the file, and add it to
-the Toolsets table above. Tools that write should read the result back and report whether it
-landed. Add offline tests for it in `tests/`; `tests/test_toolsets.py` lists every group's tools.
+Each tool is a small function in its toolset's module under `clickup_mcp_plus/`, marked with
+`@toolset("<group>")`, that calls `core._api()` or `core._read_task()`. Add it to the module for
+its group — for a new group, create a module, import it in `server.py` and re-export the tool —
+and add it to the Toolsets table above. Tools that write should read the result back and report
+whether it landed. Add offline tests for it in `tests/`; `tests/test_toolsets.py` lists every
+group's tools.
 
 ## License
 
